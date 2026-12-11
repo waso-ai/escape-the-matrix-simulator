@@ -1,0 +1,431 @@
+import { GAME_BY_ID, GAME_META, type GameId } from '../shared/games';
+import { getLevel } from '../shared/levels';
+import {
+  activeSoloQuests,
+  applyQuestEvent,
+  levelQuestDef,
+  rewardWithBonus,
+  type QuestDef,
+  type QuestEvent,
+  type QuestStates,
+} from '../shared/quests';
+import {
+  createRun,
+  openWagerOf,
+  placeBet,
+  raiseBet,
+  settleBet,
+  startRun,
+  tickRun,
+  timeLeftMs,
+  type RunState,
+} from '../shared/run';
+import {
+  applyPurchase,
+  computeEffects,
+  consumeStock,
+  purchaseInfo,
+  type ConsumableStock,
+  type OwnedUpgrades,
+} from '../shared/upgrades';
+import { sfx, setSoundEnabled } from '../systems/SoundSystem';
+import { newTxId, type CasinoSession, type CasinoView, type FeedItem, type LevelSummary } from './types';
+
+export interface Settings {
+  sound: boolean;
+  fastAnimations: boolean;
+}
+
+export interface Stats {
+  rounds: number;
+  wagered: number;
+  returned: number;
+  biggestWin: number;
+  levelsCleared: number;
+  levelsFailed: number;
+}
+
+export interface Profile {
+  version: 2;
+  levelIndex: number;
+  highestLevelIndex: number;
+  tokens: number;
+  tokensEarned: number;
+  upgrades: OwnedUpgrades;
+  stock: ConsumableStock;
+  quests: QuestStates;
+  seenUnlocks: GameId[];
+  stats: Stats;
+  settings: Settings;
+  /** Active level attempt (paused while in the menu / after a reload). */
+  run: RunState | null;
+  /** Hardcore mode: a failed level restarts at level 1. */
+  hardcore: boolean;
+  /** Highest level cleared in hardcore mode. */
+  hardcoreBest: number;
+}
+
+export interface QuestToast {
+  id: number;
+  title: string;
+  reward: number;
+}
+
+const KEY = 'gilded-ascent:profile:v2';
+
+function freshProfile(settings?: Settings): Profile {
+  return {
+    version: 2,
+    levelIndex: 0,
+    highestLevelIndex: 0,
+    tokens: 0,
+    tokensEarned: 0,
+    upgrades: {},
+    stock: {},
+    quests: {},
+    seenUnlocks: GAME_META.filter((g) => g.unlockLevel === 0).map((g) => g.id),
+    stats: { rounds: 0, wagered: 0, returned: 0, biggestWin: 0, levelsCleared: 0, levelsFailed: 0 },
+    settings: settings ?? { sound: true, fastAnimations: false },
+    run: null,
+    hardcore: false,
+    hardcoreBest: 0,
+  };
+}
+
+function loadProfile(): Profile {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return freshProfile();
+    const p = JSON.parse(raw) as Profile;
+    if (p?.version !== 2 || typeof p.levelIndex !== 'number' || typeof p.tokens !== 'number') return freshProfile();
+    const base = freshProfile();
+    const run = p.run && typeof p.run.balance === 'number' ? { ...p.run, open: {} } : null; // open rounds are lost on reload
+    return {
+      ...base,
+      ...p,
+      stats: { ...base.stats, ...p.stats },
+      settings: { ...base.settings, ...p.settings },
+      run,
+    };
+  } catch {
+    return freshProfile();
+  }
+}
+
+const PLAYER = 'solo';
+
+/**
+ * Singleplayer state: profile (tokens, upgrades, quests, unlocks) plus the timed run.
+ * Implements CasinoSession so the games work identically in solo and co-op.
+ */
+class SingleStore implements CasinoSession {
+  readonly mode = 'single' as const;
+  private profile: Profile;
+  private listeners = new Set<() => void>();
+  private clockListeners = new Set<() => void>();
+  private clockActive = false;
+  private lastTick = 0;
+  private lastPersist = 0;
+  private view!: CasinoView;
+  feed: FeedItem[] = [];
+  summary: LevelSummary | null = null;
+  toasts: QuestToast[] = [];
+  private levelLog: { def: QuestDef; reward: number }[] = [];
+  private toastId = 0;
+  private version = 0;
+
+  constructor() {
+    this.profile = loadProfile();
+    setSoundEnabled(this.profile.settings.sound);
+    this.rebuildView();
+    if (typeof window !== 'undefined') {
+      this.lastTick = performance.now();
+      window.setInterval(() => this.tick(), 200);
+    }
+  }
+
+  // ---------- subscriptions ----------
+  subscribe = (l: () => void) => {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  };
+  subscribeClock = (l: () => void) => {
+    this.clockListeners.add(l);
+    return () => this.clockListeners.delete(l);
+  };
+  getVersion = () => this.version;
+  getProfile = () => this.profile;
+  getView = () => this.view;
+
+  private emit(persist = true) {
+    this.version++;
+    this.rebuildView();
+    if (persist) this.persist();
+    this.listeners.forEach((l) => l());
+    this.clockListeners.forEach((l) => l());
+  }
+
+  private persist() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(this.profile));
+    } catch {
+      /* storage unavailable */
+    }
+    this.lastPersist = performance.now();
+  }
+
+  private previewRun(): RunState {
+    return createRun(this.profile.levelIndex, computeEffects(this.profile.upgrades, this.profile.stock), () => 0);
+  }
+
+  private rebuildView() {
+    const run = this.profile.run ?? this.previewRun();
+    this.view = {
+      mode: 'single',
+      run,
+      level: getLevel(run.levelIndex),
+      highestLevelIndex: this.profile.highestLevelIndex,
+      me: PLAYER,
+      players: [],
+      feed: this.feed,
+      hardcore: this.profile.hardcore,
+    };
+  }
+
+  // ---------- clock ----------
+  /** The clock only runs while the player is inside the casino (not in menu or shop). */
+  setClockActive(active: boolean) {
+    this.clockActive = active;
+    this.lastTick = performance.now();
+  }
+
+  private tick() {
+    const now = performance.now();
+    const delta = now - this.lastTick;
+    this.lastTick = now;
+    const run = this.profile.run;
+    if (!this.clockActive || !run || run.status !== 'running') return;
+    const { run: next, events } = tickRun(run, delta);
+    this.profile = { ...this.profile, run: next };
+    if (events.length) {
+      this.handleEvents(events);
+      this.finishLevel();
+      this.emit();
+      return;
+    }
+    // Pure clock ticks don't re-render the whole app; only clock subscribers are notified.
+    if (now - this.lastPersist > 1000) this.persist();
+    this.clockListeners.forEach((l) => l());
+  }
+
+  getTimeLeft = () => timeLeftMs(this.profile.run ?? this.view.run);
+
+  // ---------- CasinoSession ----------
+  async beginRound(game: GameId, wager: number): Promise<string | null> {
+    const run = this.profile.run;
+    if (!run) return null;
+    const tx = newTxId('s');
+    const res = placeBet(run, tx, wager, game, PLAYER);
+    if (!res.ok) return null;
+    this.profile = { ...this.profile, run: res.run };
+    this.emit();
+    return tx;
+  }
+
+  async raiseRound(tx: string, amount: number): Promise<boolean> {
+    const run = this.profile.run;
+    if (!run) return false;
+    const res = raiseBet(run, tx, amount);
+    if (!res.ok) return false;
+    this.profile = { ...this.profile, run: res.run };
+    this.emit();
+    return true;
+  }
+
+  settleRound(tx: string, returned: number) {
+    const run = this.profile.run;
+    if (!run) return;
+    const out = settleBet(run, tx, returned, computeEffects(this.profile.upgrades));
+    this.profile = { ...this.profile, run: out.run };
+    if (out.ok && out.game) {
+      const s = this.profile.stats;
+      this.profile.stats = {
+        ...s,
+        rounds: s.rounds + 1,
+        wagered: s.wagered + out.wager,
+        returned: s.returned + out.returned,
+        biggestWin: Math.max(s.biggestWin, out.returned - out.wager),
+      };
+      this.pushFeed(out.game, out.wager, out.returned, out.run.balance);
+      if (out.cashback > 0) this.pushInfo('bonus', `Cashback: ${out.cashback} Coins zurück`, out.cashback);
+      if (out.streakBonus > 0) this.pushInfo('bonus', `Lucky Streak! +${out.streakBonus} Coins`, out.streakBonus);
+      this.handleEvents(out.events);
+      if (out.run.status !== 'running') this.finishLevel();
+    }
+    this.emit();
+  }
+
+  setCurrentGame() {
+    /* solo: nothing to sync */
+  }
+
+  // ---------- feed / quests ----------
+  private pushFeed(game: GameId, wager: number, returned: number, balance: number) {
+    const net = returned - wager;
+    const name = GAME_BY_ID[game].name;
+    const item: FeedItem = {
+      id: newTxId('f'),
+      ts: Date.now(),
+      player: PLAYER,
+      playerName: 'Du',
+      kind: net > 0 ? 'win' : net < 0 ? 'lose' : 'push',
+      text: net > 0 ? `Du hast bei ${name} ${net} Coins gewonnen` : net < 0 ? `Du hast bei ${name} ${-net} Coins verloren` : `${name}: Einsatz zurück`,
+      amount: net,
+      balance,
+    };
+    this.feed = [item, ...this.feed].slice(0, 30);
+  }
+
+  private pushInfo(kind: FeedItem['kind'], text: string, amount?: number) {
+    this.feed = [{ id: newTxId('f'), ts: Date.now(), player: PLAYER, playerName: 'Du', kind, text, amount }, ...this.feed].slice(0, 30);
+  }
+
+  private award(def: QuestDef, base: number) {
+    const reward = rewardWithBonus(base, computeEffects(this.profile.upgrades).questTokenPct);
+    this.profile = { ...this.profile, tokens: this.profile.tokens + reward, tokensEarned: this.profile.tokensEarned + reward };
+    this.levelLog.push({ def, reward });
+    this.toasts = [...this.toasts, { id: ++this.toastId, title: def.title, reward }];
+    this.pushInfo('quest', `Quest erfüllt: ${def.title} (+${reward} Tokens)`, reward);
+    sfx.win();
+  }
+
+  private handleEvents(events: QuestEvent[]) {
+    let states = this.profile.quests;
+    for (const e of events) {
+      const res = applyQuestEvent(activeSoloQuests(states, this.profile.highestLevelIndex), states, e);
+      states = res.states;
+      this.profile = { ...this.profile, quests: states };
+      res.completed.forEach((d) => this.award(d, d.reward));
+      if (e.type === 'levelComplete') {
+        const level = getLevel(e.levelIndex);
+        const def = levelQuestDef(e.levelIndex, level.name);
+        this.award(def, def.reward + computeEffects(this.profile.upgrades).levelBonusTokens);
+      }
+    }
+  }
+
+  private finishLevel() {
+    const run = this.profile.run;
+    if (!run || (run.status !== 'won' && run.status !== 'failed')) return;
+    const won = run.status === 'won';
+    const s = this.profile.stats;
+    this.profile.stats = { ...s, levelsCleared: s.levelsCleared + (won ? 1 : 0), levelsFailed: s.levelsFailed + (won ? 0 : 1) };
+    this.summary = {
+      id: Date.now(),
+      won,
+      failReason: run.failReason,
+      levelIndex: run.levelIndex,
+      timeUsedMs: run.elapsedMs,
+      timeLimitMs: run.timeLimitMs,
+      balance: run.balance,
+      target: run.target,
+      startCapital: run.startCapital,
+      rounds: run.rounds,
+      quests: this.levelLog,
+      tokensEarned: this.levelLog.reduce((a, q) => a + q.reward, 0),
+      hardcoreReset: !won && this.profile.hardcore,
+    };
+    this.levelLog = [];
+    won ? sfx.levelUp() : sfx.lose();
+  }
+
+  // ---------- level flow ----------
+  get myOpenWager() {
+    return this.profile.run ? openWagerOf(this.profile.run) : 0;
+  }
+
+  /** Start (or restart) an attempt of the current level. */
+  startLevel() {
+    const cur = this.profile.run;
+    if (cur && cur.status === 'running') return;
+    const fx = computeEffects(this.profile.upgrades, this.profile.stock);
+    const run = startRun(createRun(this.profile.levelIndex, fx, Math.random));
+    this.profile = { ...this.profile, run, stock: consumeStock(this.profile.stock) };
+    this.summary = null;
+    this.levelLog = [];
+    this.feed = [];
+    if (run.luckyBonus > 0) this.pushInfo('bonus', `Lucky Start: +${run.luckyBonus} Coins`, run.luckyBonus);
+    this.lastTick = performance.now();
+    this.emit();
+  }
+
+  /** Close the result screen. After a win the next level becomes current. */
+  closeSummary() {
+    const s = this.summary;
+    if (!s) return;
+    if (s.won) {
+      const next = s.levelIndex + 1;
+      this.profile = {
+        ...this.profile,
+        levelIndex: next,
+        highestLevelIndex: Math.max(this.profile.highestLevelIndex, next),
+        hardcoreBest: this.profile.hardcore ? Math.max(this.profile.hardcoreBest, s.levelIndex + 1) : this.profile.hardcoreBest,
+        run: null,
+      };
+    } else if (s.hardcoreReset) {
+      // Hardcore: back to level 1 — games unlock again as you climb. Tokens, upgrades and quests stay.
+      this.profile = { ...this.profile, levelIndex: 0, highestLevelIndex: 0, run: null };
+    } else {
+      this.profile = { ...this.profile, run: null };
+    }
+    this.summary = null;
+    this.emit();
+  }
+
+  buy(key: string): boolean {
+    const info = purchaseInfo(key, this.profile.upgrades, this.profile.stock, this.profile.levelIndex);
+    if (!info || !info.available || info.cost > this.profile.tokens) return false;
+    const { owned, stock } = applyPurchase(info.key, this.profile.upgrades, this.profile.stock);
+    this.profile = { ...this.profile, tokens: this.profile.tokens - info.cost, upgrades: owned, stock };
+    sfx.levelUp();
+    this.emit();
+    return true;
+  }
+
+  dismissToast(id: number) {
+    this.toasts = this.toasts.filter((t) => t.id !== id);
+    this.emit(false);
+  }
+
+  markUnlockSeen(id: GameId) {
+    if (this.profile.seenUnlocks.includes(id)) return;
+    this.profile = { ...this.profile, seenUnlocks: [...this.profile.seenUnlocks, id] };
+    this.emit();
+  }
+
+  /** Switch hardcore mode — only between levels, never during a running attempt. */
+  setHardcore(on: boolean) {
+    if (this.profile.run?.status === 'running' || this.profile.hardcore === on) return;
+    this.profile = { ...this.profile, hardcore: on };
+    this.emit();
+  }
+
+  updateSettings(patch: Partial<Settings>) {
+    const settings = { ...this.profile.settings, ...patch };
+    setSoundEnabled(settings.sound);
+    this.profile = { ...this.profile, settings };
+    this.emit();
+  }
+
+  newGame() {
+    this.profile = freshProfile(this.profile.settings);
+    this.summary = null;
+    this.toasts = [];
+    this.feed = [];
+    this.levelLog = [];
+    this.emit();
+  }
+}
+
+export const singleStore = new SingleStore();
+export type { SingleStore };

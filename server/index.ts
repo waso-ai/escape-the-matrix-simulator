@@ -1,0 +1,503 @@
+/**
+ * Escape the Matrix Simulator co-op server.
+ * Authoritative for everything money-related in multiplayer: shared balance, bets and
+ * payouts (each transaction settles exactly once), the level timer, co-op quests,
+ * tokens and the shared upgrade shop. Also serves the built client from ./dist.
+ *
+ * Run: node server/index.ts   (PORT env var, default 8787)
+ */
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, normalize, resolve } from 'node:path';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { GAME_BY_ID, isGameId, type GameId } from '../src/shared/games.ts';
+import { getLevel } from '../src/shared/levels.ts';
+import { WS_PATH, type ClientMsg, type NetFeedItem, type NetProposal, type NetSummary, type RoomPhase, type RoomSnapshot, type ServerMsg } from '../src/shared/protocol.ts';
+import { COOP_QUESTS, applyQuestEvent, levelQuestDef, rewardWithBonus, type QuestDef, type QuestEvent, type QuestStates } from '../src/shared/quests.ts';
+import { createRun, placeBet, raiseBet, setElapsed, settleBet, startRun, type RunState } from '../src/shared/run.ts';
+import { applyPurchase, computeEffects, consumeStock, purchaseInfo, type ConsumableStock, type OwnedUpgrades } from '../src/shared/upgrades.ts';
+
+const PORT = Number(process.env.PORT ?? 8787);
+const MAX_PLAYERS = 2;
+const ROOM_TTL_MS = 30 * 60_000;
+
+interface Player {
+  id: string;
+  secret: string;
+  name: string;
+  socket: WebSocket | null;
+  game: GameId | null;
+  ready: boolean;
+  tokens: number;
+  pos?: { x: number; y: number };
+}
+
+interface Room {
+  code: string;
+  phase: RoomPhase;
+  hostId: string;
+  players: Player[];
+  levelIndex: number;
+  highestLevelIndex: number;
+  run: RunState | null;
+  runStartedAt: number;
+  feed: NetFeedItem[];
+  upgrades: OwnedUpgrades;
+  stock: ConsumableStock;
+  quests: QuestStates;
+  summary: NetSummary | null;
+  proposal: NetProposal | null;
+  levelLog: { def: QuestDef; reward: number }[];
+  lastActive: number;
+  hardcore: boolean;
+  hardcoreBest: number;
+}
+
+const rooms = new Map<string, Room>();
+const socketInfo = new WeakMap<WebSocket, { code: string; playerId: string }>();
+
+// ---------------------------------------------------------------- helpers
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newCode(): string {
+  for (;;) {
+    const bytes = randomBytes(5);
+    const code = [...bytes].map((b) => CODE_CHARS[b % CODE_CHARS.length]).join('');
+    if (!rooms.has(code)) return code;
+  }
+}
+
+function cleanName(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.replace(/[^\p{L}\p{N} _.-]/gu, '').trim().slice(0, 16) : '';
+  return s || `Spieler${Math.floor(Math.random() * 90 + 10)}`;
+}
+
+function send(ws: WebSocket | null, msg: ServerMsg) {
+  if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function nameOf(room: Room, id: string) {
+  return room.players.find((p) => p.id === id)?.name ?? 'Spieler';
+}
+
+function feed(room: Room, item: Omit<NetFeedItem, 'id' | 'ts'>) {
+  room.feed = [{ ...item, id: randomUUID(), ts: Date.now() }, ...room.feed].slice(0, 40);
+}
+
+function effects(room: Room) {
+  return computeEffects(room.upgrades);
+}
+
+/** Bring the authoritative clock up to date; may fail the level on time-out. */
+function syncClock(room: Room) {
+  if (!room.run || room.run.status !== 'running') return;
+  const { run, events } = setElapsed(room.run, Date.now() - room.runStartedAt);
+  room.run = run;
+  if (events.length) {
+    handleQuestEvents(room, events);
+    finishLevel(room);
+  }
+}
+
+function snapshot(room: Room): RoomSnapshot {
+  syncClock(room);
+  return {
+    code: room.code,
+    phase: room.phase,
+    hostId: room.hostId,
+    players: room.players.map((p) => ({ id: p.id, name: p.name, connected: !!p.socket, game: p.game, ready: p.ready, tokens: p.tokens, pos: p.pos })),
+    levelIndex: room.levelIndex,
+    highestLevelIndex: room.highestLevelIndex,
+    run: room.run,
+    serverNow: Date.now(),
+    feed: room.feed,
+    upgrades: room.upgrades,
+    stock: room.stock,
+    quests: room.quests,
+    summary: room.summary,
+    proposal: room.proposal,
+    hardcore: room.hardcore,
+    hardcoreBest: room.hardcoreBest,
+  };
+}
+
+function broadcast(room: Room) {
+  room.lastActive = Date.now();
+  const msg: ServerMsg = { t: 'state', room: snapshot(room) };
+  const text = JSON.stringify(msg);
+  for (const p of room.players) if (p.socket && p.socket.readyState === p.socket.OPEN) p.socket.send(text);
+}
+
+// ---------------------------------------------------------------- quests & level flow
+function award(room: Room, def: QuestDef, base: number) {
+  const reward = rewardWithBonus(base, effects(room).questTokenPct);
+  for (const p of room.players) p.tokens += reward;
+  room.levelLog.push({ def, reward });
+  feed(room, { player: '', playerName: 'Team', kind: 'quest', text: `Gemeinsame Quest erfüllt: ${def.title} (+${reward} Tokens für beide)`, amount: reward });
+}
+
+function handleQuestEvents(room: Room, events: QuestEvent[]) {
+  for (const e of events) {
+    const res = applyQuestEvent(COOP_QUESTS, room.quests, e);
+    room.quests = res.states;
+    res.completed.forEach((d) => award(room, d, d.reward));
+    if (e.type === 'levelComplete') {
+      const def = levelQuestDef(e.levelIndex, getLevel(e.levelIndex).name);
+      award(room, def, def.reward + effects(room).levelBonusTokens);
+    }
+  }
+}
+
+function finishLevel(room: Room) {
+  const run = room.run;
+  if (!run || (run.status !== 'won' && run.status !== 'failed')) return;
+  room.summary = {
+    id: Date.now(),
+    won: run.status === 'won',
+    failReason: run.failReason,
+    levelIndex: run.levelIndex,
+    timeUsedMs: run.elapsedMs,
+    timeLimitMs: run.timeLimitMs,
+    balance: run.balance,
+    target: run.target,
+    startCapital: run.startCapital,
+    rounds: run.rounds,
+    quests: room.levelLog,
+    tokensEarned: room.levelLog.reduce((a, q) => a + q.reward, 0),
+    hardcoreReset: run.status === 'failed' && room.hardcore,
+  };
+  room.levelLog = [];
+  room.phase = 'summary';
+  for (const p of room.players) p.ready = false;
+  feed(room, {
+    player: '',
+    playerName: 'Team',
+    kind: 'info',
+    text: run.status === 'won' ? `Level ${run.levelIndex + 1} geschafft!` : run.failReason === 'time' ? 'Die Zeit ist abgelaufen.' : 'Das gemeinsame Guthaben ist aufgebraucht.',
+  });
+}
+
+function startLevel(room: Room) {
+  const fx = computeEffects(room.upgrades, room.stock);
+  room.run = startRun(createRun(room.levelIndex, fx, Math.random));
+  room.stock = consumeStock(room.stock);
+  room.runStartedAt = Date.now();
+  room.phase = 'playing';
+  room.summary = null;
+  room.proposal = null;
+  room.levelLog = [];
+  for (const p of room.players) p.ready = false;
+  feed(room, { player: '', playerName: 'Team', kind: 'info', text: `Level ${room.levelIndex + 1} „${getLevel(room.levelIndex).name}“ gestartet – Ziel ${room.run.target} Coins` });
+  if (room.run.luckyBonus > 0) feed(room, { player: '', playerName: 'Team', kind: 'bonus', text: `Lucky Start: +${room.run.luckyBonus} Coins`, amount: room.run.luckyBonus });
+}
+
+function maybeStart(room: Room) {
+  const present = room.players.filter((p) => p.socket);
+  const needed = room.phase === 'lobby' ? MAX_PLAYERS : 1;
+  if (present.length < needed) return;
+  if (room.players.every((p) => p.ready || !p.socket)) startLevel(room);
+}
+
+// ---------------------------------------------------------------- message handling
+function handle(ws: WebSocket, msg: ClientMsg) {
+  const info = socketInfo.get(ws);
+  const room = info ? rooms.get(info.code) : undefined;
+  const me = room?.players.find((p) => p.id === info?.playerId);
+
+  switch (msg.t) {
+    case 'create': {
+      const code = newCode();
+      const player: Player = { id: randomUUID(), secret: randomUUID(), name: cleanName(msg.name), socket: ws, game: null, ready: false, tokens: 0 };
+      const r: Room = {
+        code,
+        phase: 'lobby',
+        hostId: player.id,
+        players: [player],
+        levelIndex: 0,
+        highestLevelIndex: 0,
+        run: null,
+        runStartedAt: 0,
+        feed: [],
+        upgrades: {},
+        stock: {},
+        quests: {},
+        summary: null,
+        proposal: null,
+        levelLog: [],
+        lastActive: Date.now(),
+        hardcore: false,
+        hardcoreBest: 0,
+      };
+      rooms.set(code, r);
+      socketInfo.set(ws, { code, playerId: player.id });
+      send(ws, { t: 'welcome', code, playerId: player.id, secret: player.secret });
+      feed(r, { player: player.id, playerName: player.name, kind: 'info', text: `${player.name} hat den Raum erstellt` });
+      broadcast(r);
+      return;
+    }
+    case 'join': {
+      const r = rooms.get(String(msg.code).toUpperCase());
+      if (!r) return send(ws, { t: 'error', message: 'Raum nicht gefunden. Prüfe den Einladungscode.' });
+      if (r.players.length >= MAX_PLAYERS) return send(ws, { t: 'error', message: 'Der Raum ist bereits voll.' });
+      const player: Player = { id: randomUUID(), secret: randomUUID(), name: cleanName(msg.name), socket: ws, game: null, ready: false, tokens: 0 };
+      r.players.push(player);
+      socketInfo.set(ws, { code: r.code, playerId: player.id });
+      send(ws, { t: 'welcome', code: r.code, playerId: player.id, secret: player.secret });
+      feed(r, { player: player.id, playerName: player.name, kind: 'info', text: `${player.name} ist beigetreten` });
+      broadcast(r);
+      return;
+    }
+    case 'rejoin': {
+      const r = rooms.get(String(msg.code).toUpperCase());
+      const p = r?.players.find((x) => x.id === msg.playerId && x.secret === msg.secret);
+      if (!r || !p) return send(ws, { t: 'error', message: 'Die Sitzung ist nicht mehr verfügbar.', fatal: true });
+      if (p.socket && p.socket !== ws) p.socket.close();
+      p.socket = ws;
+      socketInfo.set(ws, { code: r.code, playerId: p.id });
+      // Rounds that were open when the connection dropped are forfeited (the stake stays lost).
+      if (r.run) {
+        const open = Object.fromEntries(Object.entries(r.run.open).filter(([, o]) => o.player !== p.id));
+        r.run = { ...r.run, open };
+      }
+      send(ws, { t: 'welcome', code: r.code, playerId: p.id, secret: p.secret });
+      feed(r, { player: p.id, playerName: p.name, kind: 'info', text: `${p.name} ist wieder verbunden` });
+      broadcast(r);
+      return;
+    }
+  }
+
+  if (!room || !me) return send(ws, { t: 'error', message: 'Nicht in einem Raum.' });
+
+  switch (msg.t) {
+    case 'leave': {
+      room.players = room.players.filter((p) => p.id !== me.id);
+      socketInfo.delete(ws);
+      if (room.run) room.run = { ...room.run, open: Object.fromEntries(Object.entries(room.run.open).filter(([, o]) => o.player !== me.id)) };
+      if (room.players.length === 0) {
+        rooms.delete(room.code);
+        return;
+      }
+      if (room.hostId === me.id) room.hostId = room.players[0].id;
+      if (room.proposal) room.proposal = null;
+      feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} hat den Raum verlassen` });
+      broadcast(room);
+      return;
+    }
+    case 'ready': {
+      if (room.phase !== 'lobby' && room.phase !== 'shop') return;
+      me.ready = !!msg.ready;
+      maybeStart(room);
+      broadcast(room);
+      return;
+    }
+    case 'bet': {
+      syncClock(room);
+      if (room.phase !== 'playing' || !room.run || !isGameId(msg.game)) {
+        send(ws, { t: 'ack', req: msg.req, ok: false, reason: 'Kein aktives Level' });
+        broadcast(room);
+        return;
+      }
+      if (GAME_BY_ID[msg.game].unlockLevel > room.highestLevelIndex) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: 'Spiel gesperrt' });
+      const res = placeBet(room.run, String(msg.tx), Number(msg.wager), msg.game, me.id);
+      if (!res.ok) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: res.reason });
+      room.run = res.run;
+      me.game = msg.game;
+      send(ws, { t: 'ack', req: msg.req, ok: true });
+      broadcast(room);
+      return;
+    }
+    case 'raise': {
+      syncClock(room);
+      if (!room.run || room.run.open[msg.tx]?.player !== me.id) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: 'Runde nicht aktiv' });
+      const res = raiseBet(room.run, String(msg.tx), Number(msg.amount));
+      if (!res.ok) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: res.reason });
+      room.run = res.run;
+      send(ws, { t: 'ack', req: msg.req, ok: true });
+      broadcast(room);
+      return;
+    }
+    case 'settle': {
+      syncClock(room);
+      if (!room.run || room.run.open[msg.tx]?.player !== me.id) return;
+      const out = settleBet(room.run, String(msg.tx), Number(msg.returned), effects(room));
+      room.run = out.run;
+      if (out.ok && out.game) {
+        const net = out.returned - out.wager;
+        const g = GAME_BY_ID[out.game].name;
+        feed(room, {
+          player: me.id,
+          playerName: me.name,
+          kind: net > 0 ? 'win' : net < 0 ? 'lose' : 'push',
+          text: net > 0 ? `${me.name} hat bei ${g} ${net} Coins gewonnen` : net < 0 ? `${me.name} hat bei ${g} ${-net} Coins verloren` : `${me.name}: ${g} – Einsatz zurück`,
+          amount: net,
+          balance: out.run.balance,
+        });
+        if (out.cashback > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Cashback: ${out.cashback} Coins zurück`, amount: out.cashback });
+        if (out.streakBonus > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Lucky Streak! +${out.streakBonus} Coins`, amount: out.streakBonus });
+        handleQuestEvents(room, out.events);
+        if (out.run.status !== 'running') finishLevel(room);
+      }
+      broadcast(room);
+      return;
+    }
+    case 'hardcore': {
+      // Only between levels (lobby or shop), never during a running attempt.
+      if (room.phase !== 'lobby' && room.phase !== 'shop') return send(ws, { t: 'error', message: 'Der Modus kann nur zwischen den Levels geändert werden.' });
+      const on = msg.on === true;
+      if (room.hardcore === on) return;
+      room.hardcore = on;
+      for (const p of room.players) p.ready = false; // both confirm again under the new rules
+      feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} hat den Hardcore-Modus ${on ? 'eingeschaltet' : 'ausgeschaltet'}` });
+      broadcast(room);
+      return;
+    }
+    case 'pos': {
+      const x = Number(msg.x);
+      const y = Number(msg.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      me.pos = { x: Math.max(0, Math.min(1600, Math.round(x))), y: Math.max(0, Math.min(1000, Math.round(y))) };
+      const relay = JSON.stringify({ t: 'pos', id: me.id, ...me.pos } satisfies ServerMsg);
+      for (const p of room.players) if (p !== me && p.socket && p.socket.readyState === p.socket.OPEN) p.socket.send(relay);
+      return;
+    }
+    case 'game': {
+      me.game = msg.game && isGameId(msg.game) ? msg.game : null;
+      broadcast(room);
+      return;
+    }
+    case 'continue': {
+      if (room.phase !== 'summary' || !room.summary) return;
+      if (room.summary.won) {
+        room.levelIndex = room.summary.levelIndex + 1;
+        room.highestLevelIndex = Math.max(room.highestLevelIndex, room.levelIndex);
+        if (room.hardcore) room.hardcoreBest = Math.max(room.hardcoreBest, room.summary.levelIndex + 1);
+      } else if (room.summary.hardcoreReset) {
+        // Hardcore: the whole team starts over at level 1 (tokens and upgrades stay).
+        room.levelIndex = 0;
+        room.highestLevelIndex = 0;
+        feed(room, { player: '', playerName: 'Team', kind: 'info', text: 'Hardcore: Zurück zu Level 1!' });
+      }
+      room.run = null;
+      room.phase = 'shop';
+      for (const p of room.players) p.ready = false;
+      broadcast(room);
+      return;
+    }
+    case 'propose': {
+      if (room.phase !== 'shop' && room.phase !== 'lobby') return;
+      if (room.players.length < MAX_PLAYERS) return send(ws, { t: 'error', message: 'Für gemeinsame Käufe müssen beide Spieler im Raum sein.' });
+      const info2 = purchaseInfo(String(msg.key), room.upgrades, room.stock, room.levelIndex);
+      if (!info2 || !info2.available) return send(ws, { t: 'error', message: info2?.reason ?? 'Nicht verfügbar' });
+      const share = Math.ceil(info2.cost / 2);
+      if (room.players.some((p) => p.tokens < share)) return send(ws, { t: 'error', message: `Jeder Spieler braucht mindestens ${share} Tokens.` });
+      room.proposal = { key: info2.key, name: info2.name, cost: info2.cost, by: me.id, approvals: [me.id] };
+      feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} schlägt vor: ${info2.name} (${info2.cost} Tokens)` });
+      broadcast(room);
+      return;
+    }
+    case 'respond': {
+      const prop = room.proposal;
+      if (!prop) return;
+      if (!msg.accept) {
+        room.proposal = null;
+        feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} hat ${prop.name} abgelehnt` });
+        broadcast(room);
+        return;
+      }
+      if (prop.approvals.includes(me.id)) return;
+      const info2 = purchaseInfo(prop.key, room.upgrades, room.stock, room.levelIndex);
+      const proposer = room.players.find((p) => p.id === prop.by);
+      const shareA = Math.ceil(prop.cost / 2);
+      const shareB = prop.cost - shareA;
+      if (!info2?.available || !proposer || proposer.tokens < shareA || me.tokens < shareB) {
+        room.proposal = null;
+        feed(room, { player: '', playerName: 'Team', kind: 'info', text: `Kauf von ${prop.name} nicht mehr möglich` });
+        broadcast(room);
+        return;
+      }
+      proposer.tokens -= shareA;
+      me.tokens -= shareB;
+      const res = applyPurchase(info2.key, room.upgrades, room.stock);
+      room.upgrades = res.owned;
+      room.stock = res.stock;
+      room.proposal = null;
+      feed(room, { player: '', playerName: 'Team', kind: 'bonus', text: `Gemeinsam gekauft: ${prop.name} (${nameOf(room, proposer.id)} ${shareA} · ${me.name} ${shareB} Tokens)` });
+      broadcast(room);
+      return;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- HTTP + WS
+const DIST = resolve(import.meta.dirname, '..', 'dist');
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json',
+};
+
+const server = createServer((req, res) => {
+  if (!existsSync(DIST)) {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Escape the Matrix Simulator Co-op-Server läuft. Client mit "npm run build" bauen oder "npm run dev" nutzen.');
+    return;
+  }
+  const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
+  let file = normalize(join(DIST, urlPath));
+  if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html');
+  res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+  createReadStream(file).pipe(res);
+});
+
+const wss = new WebSocketServer({ server, path: WS_PATH, maxPayload: 16 * 1024 });
+
+wss.on('connection', (ws) => {
+  ws.on('message', (data) => {
+    let msg: ClientMsg;
+    try {
+      msg = JSON.parse(String(data)) as ClientMsg;
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
+    try {
+      handle(ws, msg);
+    } catch (err) {
+      console.error('handler error', err);
+      send(ws, { t: 'error', message: 'Serverfehler' });
+    }
+  });
+  ws.on('close', () => {
+    const info = socketInfo.get(ws);
+    const room = info ? rooms.get(info.code) : undefined;
+    const p = room?.players.find((x) => x.id === info?.playerId);
+    if (room && p && p.socket === ws) {
+      p.socket = null;
+      p.ready = false;
+      feed(room, { player: p.id, playerName: p.name, kind: 'info', text: `${p.name} hat die Verbindung verloren` });
+      broadcast(room);
+    }
+  });
+});
+
+// Authoritative clock: fail levels on time-out and keep clients in sync.
+setInterval(() => {
+  const now = Date.now();
+  for (const room of rooms.values()) {
+    if (room.run?.status === 'running') {
+      const before = room.phase;
+      syncClock(room);
+      if (room.phase !== before) broadcast(room);
+    }
+    const anyone = room.players.some((p) => p.socket);
+    if (!anyone && now - room.lastActive > ROOM_TTL_MS) rooms.delete(room.code);
+  }
+}, 250);
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Escape the Matrix Simulator co-op server on http://localhost:${PORT} (WebSocket ${WS_PATH})`);
+});

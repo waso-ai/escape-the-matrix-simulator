@@ -1,0 +1,334 @@
+import type { GameId } from '../shared/games';
+import { getLevel } from '../shared/levels';
+import { WS_PATH, type ClientMsg, type RoomSnapshot, type ServerMsg } from '../shared/protocol';
+import { createRun, timeLeftMs, type RunState } from '../shared/run';
+import { computeEffects } from '../shared/upgrades';
+import { newTxId, type CasinoSession, type CasinoView } from './types';
+
+type Status = 'idle' | 'connecting' | 'open' | 'reconnecting';
+
+interface Identity {
+  code: string;
+  playerId: string;
+  secret: string;
+}
+
+/**
+ * Where the co-op server lives. Set VITE_WS_URL (e.g. wss://mein-server.onrender.com/ws) when the
+ * page is hosted separately from the server (Vercel). Otherwise the page's own host is used.
+ */
+function serverUrl(): string {
+  const configured = import.meta.env.VITE_WS_URL as string | undefined;
+  if (configured && configured.trim()) return configured.trim();
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${WS_PATH}`;
+}
+
+const ID_KEY = 'gilded-ascent:coop-identity';
+const NAME_KEY = 'gilded-ascent:player-name';
+
+function readIdentity(): Identity | null {
+  try {
+    const raw = sessionStorage.getItem(ID_KEY);
+    return raw ? (JSON.parse(raw) as Identity) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function savedPlayerName(): string {
+  try {
+    return localStorage.getItem(NAME_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveName(name: string) {
+  try {
+    localStorage.setItem(NAME_KEY, name);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Co-op client. The server owns balance, timer, quests and shop; this class only
+ * mirrors the room snapshot and forwards actions. Reconnects automatically.
+ */
+class RemoteSession implements CasinoSession {
+  readonly mode = 'multi' as const;
+  status: Status = 'idle';
+  room: RoomSnapshot | null = null;
+  error: string | null = null;
+  identity: Identity | null = readIdentity();
+  private ws: WebSocket | null = null;
+  private listeners = new Set<() => void>();
+  private pending = new Map<string, (ok: boolean) => void>();
+  private clockOffset = 0; // serverNow - Date.now()
+  private receivedAt = 0;
+  private view: CasinoView | null = null;
+  private version = 0;
+  private retry = 0;
+  private wantOpen = false;
+  private queue: ClientMsg[] = [];
+
+  constructor() {
+    if (this.identity) this.connect();
+  }
+
+  subscribe = (l: () => void) => {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  };
+  getVersion = () => this.version;
+
+  // ---------- avatar positions (separate channel, no full re-render) ----------
+  private positions = new Map<string, { x: number; y: number }>();
+  private posListeners = new Set<() => void>();
+  private posVersion = 0;
+  subscribePos = (l: () => void) => {
+    this.posListeners.add(l);
+    return () => this.posListeners.delete(l);
+  };
+  getPosVersion = () => this.posVersion;
+  getPosition = (id: string) => this.positions.get(id);
+  sendPos(x: number, y: number) {
+    if (this.room && this.ws?.readyState === WebSocket.OPEN) this.raw({ t: 'pos', x, y });
+  }
+
+  private emit() {
+    this.version++;
+    this.view = null;
+    this.listeners.forEach((l) => l());
+  }
+
+  // ---------- connection ----------
+  private connect() {
+    this.wantOpen = true;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
+    this.status = this.retry > 0 ? 'reconnecting' : 'connecting';
+    this.emit();
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(serverUrl());
+    } catch {
+      this.giveUp();
+      return;
+    }
+    this.ws = ws;
+    ws.onopen = () => {
+      this.status = 'open';
+      this.retry = 0;
+      this.error = null;
+      if (this.identity) this.raw({ t: 'rejoin', ...this.identity });
+      const q = this.queue;
+      this.queue = [];
+      q.forEach((m) => this.raw(m));
+      this.emit();
+    };
+    ws.onmessage = (ev) => this.onMessage(JSON.parse(String(ev.data)) as ServerMsg);
+    ws.onclose = () => {
+      this.ws = null;
+      this.pending.forEach((resolve) => resolve(false));
+      this.pending.clear();
+      if (!this.wantOpen) {
+        this.status = 'idle';
+        this.emit();
+        return;
+      }
+      this.retry++;
+      // Never connected and not in a room yet → there is no server (e.g. static hosting on Vercel).
+      if (!this.room && this.retry >= 3) {
+        this.giveUp();
+        return;
+      }
+      this.status = 'reconnecting';
+      this.emit();
+      setTimeout(() => this.wantOpen && this.connect(), Math.min(5000, 400 * this.retry));
+    };
+  }
+
+  private giveUp() {
+    this.wantOpen = false;
+    this.ws = null;
+    this.queue = [];
+    this.retry = 0;
+    this.status = 'idle';
+    this.forget();
+    this.error = 'Der Multiplayer-Server ist nicht erreichbar. Der Koop-Modus braucht einen laufenden Spielserver – der Solo-Modus funktioniert trotzdem.';
+    this.emit();
+  }
+
+  private raw(msg: ClientMsg) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    else this.queue.push(msg);
+  }
+
+  private send(msg: ClientMsg) {
+    if (!this.ws) this.connect();
+    this.raw(msg);
+  }
+
+  private onMessage(msg: ServerMsg) {
+    switch (msg.t) {
+      case 'welcome':
+        this.identity = { code: msg.code, playerId: msg.playerId, secret: msg.secret };
+        try {
+          sessionStorage.setItem(ID_KEY, JSON.stringify(this.identity));
+        } catch {
+          /* ignore */
+        }
+        break;
+      case 'state':
+        this.room = msg.room;
+        for (const p of msg.room.players) if (p.pos && p.id !== this.identity?.playerId && !this.positions.has(p.id)) this.positions.set(p.id, p.pos);
+        this.receivedAt = Date.now();
+        this.clockOffset = msg.room.serverNow - this.receivedAt;
+        this.emit();
+        break;
+      case 'pos':
+        this.positions.set(msg.id, { x: msg.x, y: msg.y });
+        this.posVersion++;
+        this.posListeners.forEach((l) => l());
+        break;
+      case 'ack': {
+        const resolve = this.pending.get(msg.req);
+        this.pending.delete(msg.req);
+        resolve?.(msg.ok);
+        if (!msg.ok && msg.reason) {
+          this.error = msg.reason;
+          this.emit();
+        }
+        break;
+      }
+      case 'error':
+        this.error = msg.message;
+        if (msg.fatal) this.forget();
+        this.emit();
+        break;
+    }
+  }
+
+  private forget() {
+    this.identity = null;
+    this.room = null;
+    try {
+      sessionStorage.removeItem(ID_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private request(msg: Extract<ClientMsg, { req: string }>): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.pending.set(msg.req, resolve);
+      this.send(msg);
+      setTimeout(() => {
+        if (this.pending.has(msg.req)) {
+          this.pending.delete(msg.req);
+          resolve(false);
+        }
+      }, 6000);
+    });
+  }
+
+  // ---------- lobby actions ----------
+  create(name: string) {
+    saveName(name);
+    this.forget();
+    this.error = null;
+    this.send({ t: 'create', name });
+  }
+
+  join(code: string, name: string) {
+    saveName(name);
+    this.forget();
+    this.error = null;
+    this.send({ t: 'join', code: code.trim().toUpperCase(), name });
+  }
+
+  leave() {
+    this.raw({ t: 'leave' });
+    this.forget();
+    this.wantOpen = false;
+    this.ws?.close();
+    this.emit();
+  }
+
+  setReady(ready: boolean) {
+    this.send({ t: 'ready', ready });
+  }
+  setHardcore(on: boolean) {
+    this.send({ t: 'hardcore', on });
+  }
+  continueFromSummary() {
+    this.send({ t: 'continue' });
+  }
+  propose(key: string) {
+    this.send({ t: 'propose', key });
+  }
+  respond(accept: boolean) {
+    this.send({ t: 'respond', accept });
+  }
+  clearError() {
+    this.error = null;
+    this.emit();
+  }
+
+  // ---------- CasinoSession ----------
+  private serverNow() {
+    return Date.now() + this.clockOffset;
+  }
+
+  /** Run with elapsed time extrapolated to "now". */
+  private liveRun(): RunState | null {
+    const r = this.room?.run;
+    if (!r || !this.room) return r ?? null;
+    if (r.status !== 'running') return r;
+    const elapsed = r.elapsedMs + (this.serverNow() - this.room.serverNow);
+    return { ...r, elapsedMs: Math.min(r.timeLimitMs, elapsed) };
+  }
+
+  getTimeLeft = () => {
+    const run = this.liveRun();
+    return run ? timeLeftMs(run) : 0;
+  };
+
+  getView = (): CasinoView => {
+    if (this.view) return this.view;
+    const room = this.room;
+    const levelIndex = room?.levelIndex ?? 0;
+    const run = room?.run ?? createRun(levelIndex, computeEffects(room?.upgrades ?? {}, room?.stock ?? {}), () => 0);
+    this.view = {
+      mode: 'multi',
+      run,
+      level: getLevel(run.levelIndex),
+      highestLevelIndex: room?.highestLevelIndex ?? 0,
+      me: this.identity?.playerId ?? '',
+      players: room?.players ?? [],
+      feed: room?.feed ?? [],
+      hardcore: room?.hardcore ?? false,
+    };
+    return this.view;
+  };
+
+  beginRound(game: GameId, wager: number): Promise<string | null> {
+    const tx = newTxId('m');
+    return this.request({ t: 'bet', req: tx, tx, game, wager }).then((ok) => (ok ? tx : null));
+  }
+
+  raiseRound(tx: string, amount: number): Promise<boolean> {
+    return this.request({ t: 'raise', req: newTxId('r'), tx, amount });
+  }
+
+  settleRound(tx: string, returned: number) {
+    this.send({ t: 'settle', tx, returned });
+  }
+
+  setCurrentGame(game: GameId | null) {
+    if (this.room) this.send({ t: 'game', game });
+  }
+}
+
+export const remoteSession = new RemoteSession();
+export type { RemoteSession };

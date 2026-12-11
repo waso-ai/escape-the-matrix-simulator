@@ -1,0 +1,100 @@
+/** WebSocket protocol between the co-op client and the authoritative game server. */
+import type { GameId } from './games.ts';
+import type { QuestDef, QuestStates } from './quests.ts';
+import type { RunState } from './run.ts';
+import type { ConsumableStock, OwnedUpgrades } from './upgrades.ts';
+
+export type RoomPhase = 'lobby' | 'playing' | 'summary' | 'shop';
+
+export interface NetPlayer {
+  id: string;
+  name: string;
+  connected: boolean;
+  game: GameId | null;
+  ready: boolean;
+  tokens: number;
+  /** Last known position on the casino floor (world units). */
+  pos?: { x: number; y: number };
+}
+
+export interface NetFeedItem {
+  id: string;
+  ts: number;
+  player: string;
+  playerName: string;
+  kind: 'win' | 'lose' | 'push' | 'info' | 'quest' | 'bonus';
+  text: string;
+  amount?: number;
+  balance?: number;
+}
+
+export interface NetSummary {
+  id: number;
+  won: boolean;
+  failReason?: 'time' | 'bust';
+  levelIndex: number;
+  timeUsedMs: number;
+  timeLimitMs: number;
+  balance: number;
+  target: number;
+  startCapital: number;
+  rounds: number;
+  quests: { def: QuestDef; reward: number }[];
+  tokensEarned: number;
+  hardcoreReset?: boolean;
+}
+
+export interface NetProposal {
+  key: string;
+  name: string;
+  cost: number;
+  by: string;
+  approvals: string[];
+}
+
+export interface RoomSnapshot {
+  code: string;
+  phase: RoomPhase;
+  hostId: string;
+  players: NetPlayer[];
+  levelIndex: number;
+  highestLevelIndex: number;
+  run: RunState | null;
+  serverNow: number;
+  feed: NetFeedItem[];
+  upgrades: OwnedUpgrades;
+  stock: ConsumableStock;
+  quests: QuestStates;
+  summary: NetSummary | null;
+  proposal: NetProposal | null;
+  /** Hardcore mode: a failed level sends the team back to level 1. */
+  hardcore: boolean;
+  /** Highest level number cleared in hardcore mode in this room. */
+  hardcoreBest: number;
+}
+
+export type ClientMsg =
+  | { t: 'create'; name: string }
+  | { t: 'join'; code: string; name: string }
+  | { t: 'rejoin'; code: string; playerId: string; secret: string }
+  | { t: 'leave' }
+  | { t: 'ready'; ready: boolean }
+  | { t: 'bet'; req: string; tx: string; game: GameId; wager: number }
+  | { t: 'raise'; req: string; tx: string; amount: number }
+  | { t: 'settle'; tx: string; returned: number }
+  | { t: 'game'; game: GameId | null }
+  | { t: 'continue' }
+  | { t: 'propose'; key: string }
+  | { t: 'respond'; accept: boolean }
+  | { t: 'pos'; x: number; y: number }
+  | { t: 'hardcore'; on: boolean };
+
+export type ServerMsg =
+  | { t: 'welcome'; code: string; playerId: string; secret: string }
+  | { t: 'state'; room: RoomSnapshot }
+  | { t: 'ack'; req: string; ok: boolean; reason?: string }
+  /** Lightweight avatar movement relay (no full snapshot). */
+  | { t: 'pos'; id: string; x: number; y: number }
+  | { t: 'error'; message: string; fatal?: boolean };
+
+export const WS_PATH = '/ws';

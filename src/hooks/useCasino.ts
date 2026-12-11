@@ -1,0 +1,53 @@
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { remoteSession } from '../session/RemoteSession';
+import { singleStore } from '../session/SingleStore';
+import type { CasinoSession } from '../session/types';
+import { openWagerOf } from '../shared/run';
+
+/** The session the casino screens currently play on (solo store or co-op connection). */
+export const CasinoContext = createContext<CasinoSession>(singleStore);
+
+export function useCasino() {
+  const session = useContext(CasinoContext);
+  const view = useSyncExternalStore(session.subscribe, session.getView);
+  const myOpenWager = openWagerOf(view.run, view.me);
+  return {
+    session,
+    view,
+    run: view.run,
+    balance: view.run.balance,
+    minBet: view.run.minBet,
+    running: view.run.status === 'running',
+    inRound: myOpenWager > 0,
+    myOpenWager,
+  };
+}
+
+/** Re-render whenever the solo profile changes. */
+export function useSolo() {
+  useSyncExternalStore(singleStore.subscribe, singleStore.getVersion);
+  return singleStore;
+}
+
+/** Re-render whenever the co-op room changes. */
+export function useRemote() {
+  useSyncExternalStore(remoteSession.subscribe, remoteSession.getVersion);
+  return remoteSession;
+}
+
+/** Animation speed factor (settings live in the solo profile, also used in co-op). */
+export function useSpeed() {
+  const fast = useSyncExternalStore(singleStore.subscribe, () => singleStore.getProfile().settings.fastAnimations);
+  return fast ? 0.45 : 1;
+}
+
+/** Remaining level time in ms, refreshed ~10× per second. */
+export function useTimeLeft() {
+  const session = useContext(CasinoContext);
+  const [left, setLeft] = useState(() => session.getTimeLeft());
+  useEffect(() => {
+    const id = window.setInterval(() => setLeft(session.getTimeLeft()), 100);
+    return () => window.clearInterval(id);
+  }, [session]);
+  return left;
+}
