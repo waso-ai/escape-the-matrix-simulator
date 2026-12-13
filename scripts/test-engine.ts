@@ -8,6 +8,7 @@ import { computeEffects, purchaseInfo, applyPurchase, consumeStock } from '../sr
 import { activeSoloQuests, applyQuestEvent, SOLO_QUESTS, COOP_QUESTS, type QuestStates } from '../src/shared/quests.ts';
 import { getLevel } from '../src/shared/levels.ts';
 import { isUnlocked, GAME_META } from '../src/shared/games.ts';
+import { REEL_STRIPS, SYMBOLS, anticipation, evaluateGrid, generateStrip, gridFromStops, reelPath, reelWindow, spinStops, validStrip } from '../src/games/slots/slotsLogic.ts';
 import { SPAWN, TABLES, findPath, frontSpot, isFree, moveWithCollision, nearbyTable } from '../src/world/layout.ts';
 
 let passed = 0;
@@ -226,6 +227,51 @@ test('Click-to-walk: avatar walks from every table to every other table without 
       const end = walk(s, frontSpot(t));
       assert.equal(nearbyTable(end.x, end.y)?.game, t.game, `walk ${JSON.stringify(s)} → ${t.game} ended at ${Math.round(end.x)},${Math.round(end.y)}`);
     }
+});
+
+test('Slots: real reel strips — counts, spacing, consecutive windows, animation path', () => {
+  for (let r = 0; r < REEL_STRIPS.length; r++) {
+    const strip = REEL_STRIPS[r];
+    for (const s of SYMBOLS) assert.equal(strip.filter((x) => x === s.id).length, s.weight, `reel ${r + 1}: ${s.id} count`);
+    assert.ok(validStrip(strip), `reel ${r + 1}: equal symbols too close`);
+    assert.deepEqual(strip, generateStrip(r), `reel ${r + 1}: stored strip differs from generator`);
+    // visible column = stop and its two neighbours on the strip
+    const L = strip.length;
+    for (let stop = 0; stop < L; stop++)
+      assert.deepEqual(reelWindow(r, stop), [strip[(stop - 1 + L) % L], strip[stop], strip[(stop + 1) % L]]);
+  }
+  assert.notDeepEqual(REEL_STRIPS[0], REEL_STRIPS[1], 'reels differ from each other');
+  const path = reelPath(2, 30, 5, 3);
+  assert.deepEqual(path.slice(0, 3), reelWindow(2, 5), 'animation ends on the result');
+  assert.deepEqual(path.slice(-3), reelWindow(2, 30), 'animation starts at the previous stop');
+  // Every spin result is a real strip window
+  for (let i = 0; i < 200; i++) {
+    const stops = spinStops();
+    const grid = gridFromStops(stops);
+    grid.forEach((col, r) => assert.deepEqual(col, reelWindow(r, stops[r])));
+  }
+});
+
+test('Slots: with stakes in steps of 5 every line win is paid in full (no rounding loss)', () => {
+  const grid = [
+    ['lemon', 'cherry', 'bell'],
+    ['bell', 'cherry', 'lemon'],
+    ['lemon', 'cherry', 'bell'],
+    ['bell', 'gem', 'lemon'],
+    ['clover', 'lemon', 'bell'],
+  ] as never;
+  const out = evaluateGrid(grid, 5);
+  assert.equal(out.wins.length, 1);
+  assert.equal(out.returned, 4, '3 cherries × 4 at 1 coin per line');
+  for (let stake = 5; stake <= 500; stake += 5) assert.equal(evaluateGrid(grid, stake).returned, (stake / 5) * 4);
+});
+
+test('Slots: suspense only when the first two reels line up something valuable', () => {
+  const g = (a: string[], b: string[]) => [a, b, ['lemon', 'bell', 'cherry'], ['bell', 'cherry', 'lemon'], ['cherry', 'lemon', 'bell']] as never;
+  assert.equal(anticipation(g(['lemon', 'seven', 'bell'], ['bell', 'seven', 'lemon'])), true, 'two sevens on the middle line');
+  assert.equal(anticipation(g(['lemon', 'crown', 'bell'], ['bell', 'gem', 'lemon'])), true, 'wild + diamond');
+  assert.equal(anticipation(g(['lemon', 'cherry', 'bell'], ['bell', 'cherry', 'lemon'])), false, 'cherries are not exciting');
+  assert.equal(anticipation(g(['lemon', 'seven', 'bell'], ['bell', 'gem', 'lemon'])), false, 'different symbols');
 });
 
 test('New games: Glücksrad and Crash payouts are capped correctly', () => {

@@ -1,4 +1,4 @@
-import { weightedIndex } from '../../systems/rng.ts';
+import { randomInt, weightedIndex } from '../../systems/rng.ts';
 
 export type SymbolId = 'cherry' | 'lemon' | 'bell' | 'clover' | 'gem' | 'seven' | 'crown';
 
@@ -42,12 +42,134 @@ export const PAYLINES: number[][] = [
 /** grid[reel][row] */
 export type Grid = SymbolId[][];
 
+/** Random symbol by weight — only used for decoration (e.g. idle 3D machines). */
 export function randomSymbol(): SymbolId {
   return SYMBOLS[weightedIndex(WEIGHTS)].id;
 }
 
+// ---------------------------------------------------------------- reel strips
+/**
+ * Like a real machine, every reel is a fixed circular strip. Each strip holds every
+ * symbol exactly `weight` times (38 stops), in its own order and never with two equal
+ * symbols next to each other. A spin only picks one stop per reel; the visible column
+ * is the stop plus its two neighbours. Because each strip has the same symbol counts as
+ * the weights, the odds (and the RTP) match the paytable math exactly.
+ */
+function seeded(seed: number) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Seeded shuffle of all symbol copies. */
+function buildStrip(seed: number): SymbolId[] {
+  const rand = seeded(seed);
+  const strip = SYMBOLS.flatMap((s) => Array.from({ length: s.weight }, () => s.id));
+  for (let i = strip.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [strip[i], strip[j]] = [strip[j], strip[i]];
+  }
+  return strip;
+}
+
+/**
+ * A strip is accepted when equal symbols are well spread around the ring:
+ * never adjacent, and copies of each symbol at least about half their fair spacing apart
+ * (so the rare 7s and diamonds don't clump together).
+ */
+function validStrip(strip: SymbolId[]): boolean {
+  const n = strip.length;
+  for (const sym of SYMBOLS) {
+    const pos = strip.flatMap((s, i) => (s === sym.id ? [i] : []));
+    const minGap = Math.max(2, Math.floor(n / sym.weight / 2));
+    for (let k = 0; k < pos.length; k++) {
+      const gap = (pos[(k + 1) % pos.length] - pos[k] + n) % n || n;
+      if (gap < minGap) return false;
+    }
+  }
+  // The two jackpot symbols should not sit right next to each other either.
+  return strip.every((s, i) => {
+    const t = strip[(i + 1) % n];
+    return !((s === 'seven' && t === 'crown') || (s === 'crown' && t === 'seven'));
+  });
+}
+
+/** Search a valid strip (slow; used to generate the fixed strips below and in tests). */
+export function generateStrip(reel: number): SymbolId[] {
+  for (let seed = (reel + 1) * 1_000_003; ; seed++) {
+    const s = buildStrip(seed);
+    if (validStrip(s)) return s;
+  }
+}
+export { validStrip };
+
+const CODE: Record<string, SymbolId> = { K: 'cherry', Z: 'lemon', G: 'bell', L: 'clover', D: 'gem', '7': 'seven', W: 'crown' };
+
+/**
+ * The fixed reel strips (output of generateStrip(0..4), stored so the page doesn't have to
+ * search them on every load). K Kirsche · Z Zitrone · G Glocke · L Kleeblatt · D Diamant · 7 Sieben · W Krone.
+ */
+export const REEL_STRIPS: SymbolId[][] = [
+  'KZKZLKZ7GZKGZKZGDLWGKG7DKGZLKDZKLDZKLG',
+  'LGKLGKZGDL7KZKZDGKZKZKDGZKGLWKZGDZLK7Z',
+  'WZKGLK7GKLGDLZKZGDKZKDZKZGZL7GDLKZKGZK',
+  'KDGLGKZKZGZG7DKZLKDWZLKGZGLKGKZD7KLZKZ',
+  '7KDZGKGZLDKZK7ZDKZLKGZLKZKGWLZDGKGKLZG',
+].map((s) => [...s].map((c) => CODE[c]));
+
+export const STRIP_LENGTH = REEL_STRIPS[0].length;
+
+const wrap = (i: number) => ((i % STRIP_LENGTH) + STRIP_LENGTH) % STRIP_LENGTH;
+
+/** Visible symbols (top, middle, bottom) of a reel stopped at `stop`. */
+export function reelWindow(reel: number, stop: number): SymbolId[] {
+  const s = REEL_STRIPS[reel];
+  return [s[wrap(stop - 1)], s[wrap(stop)], s[wrap(stop + 1)]];
+}
+
+export function gridFromStops(stops: number[]): Grid {
+  return stops.map((stop, r) => reelWindow(r, stop));
+}
+
+/** One uniformly random stop per reel. */
+export function spinStops(): number[] {
+  return Array.from({ length: REELS }, () => randomInt(STRIP_LENGTH));
+}
+
+/** Kept for callers that only need a grid. */
 export function spinGrid(): Grid {
-  return Array.from({ length: REELS }, () => Array.from({ length: ROWS }, randomSymbol));
+  return gridFromStops(spinStops());
+}
+
+/**
+ * The symbols a reel scrolls through from `from` to `to` (top → bottom of the moving
+ * strip), with `loops` extra full turns — the reel animates over its real strip.
+ */
+export function reelPath(reel: number, from: number, to: number, loops: number): SymbolId[] {
+  const s = REEL_STRIPS[reel];
+  const steps = wrap(from - to) + loops * STRIP_LENGTH;
+  // Reel moves down: symbols above the target come into view last → list starts at the target window.
+  return Array.from({ length: steps + ROWS }, (_, i) => s[wrap(to - 1 + i)]);
+}
+
+/**
+ * Suspense: if the first two reels already line up two valuable symbols (or wilds) on a
+ * payline, the remaining reels should spin longer.
+ */
+export function anticipation(grid: Grid): boolean {
+  const valuable = new Set<SymbolId>(['clover', 'gem', 'seven', 'crown']);
+  return PAYLINES.some((rows) => {
+    const a = grid[0][rows[0]];
+    const b = grid[1][rows[1]];
+    if (a === WILD && b === WILD) return true;
+    const base = a === WILD ? b : a;
+    return valuable.has(base) && (a === base || a === WILD) && (b === base || b === WILD);
+  });
 }
 
 export interface LineWin {

@@ -1,7 +1,7 @@
 /**
  * Exact math checks for all games. Run with: node scripts/verify-math.ts
  */
-import { SYMBOLS, PAYLINES, evaluateLine, type SymbolId } from '../src/games/slots/slotsLogic.ts';
+import { SYMBOLS, PAYLINES, REEL_STRIPS, evaluateLine, type SymbolId } from '../src/games/slots/slotsLogic.ts';
 import { describeBet } from '../src/games/roulette/rouletteLogic.ts';
 import { PLINKO_MULTIPLIERS, PLINKO_ROWS } from '../src/games/plinko/plinkoLogic.ts';
 import { minesMultiplier, MINES_TILES } from '../src/games/mines/minesLogic.ts';
@@ -36,11 +36,12 @@ import { drawCrashPoint } from '../src/games/crash/crashLogic.ts';
 
 const pct = (x: number) => `${(x * 100).toFixed(3)}%`;
 
-// Slots: enumerate all 7^5 line combinations
+// Slots: exact RTP from the real reel strips. Every stop is equally likely, so on any
+// payline reel r shows each symbol with probability (copies on strip r) / 38. Enumerate 7^5.
 {
-  const total = SYMBOLS.reduce((a, s) => a + s.weight, 0);
-  let ev = 0;
   const n = SYMBOLS.length;
+  const freq = REEL_STRIPS.map((strip) => SYMBOLS.map((s) => strip.filter((x) => x === s.id).length / strip.length));
+  let ev = 0;
   for (let c = 0; c < n ** 5; c++) {
     let k = c;
     let p = 1;
@@ -48,13 +49,13 @@ const pct = (x: number) => `${(x * 100).toFixed(3)}%`;
     for (let r = 0; r < 5; r++) {
       const i = k % n;
       k = Math.floor(k / n);
-      p *= SYMBOLS[i].weight / total;
+      p *= freq[r][i];
       line.push(SYMBOLS[i].id);
     }
     const res = evaluateLine(line);
     if (res) ev += p * res.multiplier;
   }
-  console.log(`Slots      RTP ${pct(ev)} (${PAYLINES.length} Linien)`);
+  console.log(`Slots      RTP ${pct(ev)} (${PAYLINES.length} Linien, echte Walzenbänder à ${REEL_STRIPS[0].length} Symbole)`);
 }
 
 // Roulette: every bet type

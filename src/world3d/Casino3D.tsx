@@ -1,5 +1,9 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Lock, Maximize2, MousePointer2 } from 'lucide-react';
+import { Lock, Maximize2, Minimize2, MousePointer2 } from 'lucide-react';
+import { BalanceDisplay } from '../components/BalanceDisplay';
+import { TimerDisplay } from '../components/TimerDisplay';
+import { useCasino } from '../hooks/useCasino';
+import { formatCoins } from '../systems/EconomySystem';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import * as THREE from 'three';
 import { GAMES, type GameDefinition } from '../data/games';
@@ -70,6 +74,25 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
   const [near, setNear] = useState<GameDefinition | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [touch] = useState(isTouch);
+  const { view, run } = useCasino();
+
+  // Fullscreen applies to the whole app (not just this view), so it stays on when you sit
+  // down at a table and when you come back. While it's on, the 3D view fills the screen.
+  const [immersive, setImmersive] = useState(() => typeof document !== 'undefined' && !!document.fullscreenElement);
+  useEffect(() => {
+    const onChange = () => setImmersive(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+      return;
+    }
+    document.documentElement
+      .requestFullscreen?.()
+      ?.catch(() => setNotice('Vollbild ist in diesem Browser nicht möglich.'));
+  };
 
   const games = Object.fromEntries(GAMES.map((g) => [g.id, g])) as Record<GameId, GameDefinition>;
 
@@ -394,9 +417,24 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
     <div>
       <div
         ref={wrapRef}
-        className="relative w-full select-none overflow-hidden rounded-[28px] border border-gold/25 bg-black shadow-[0_30px_80px_-30px_rgb(0_0_0/0.9)]"
-        style={{ aspectRatio: '16 / 9', maxHeight: '74vh' }}
+        className={
+          immersive
+            ? 'fixed inset-0 z-[45] select-none overflow-hidden bg-black'
+            : 'relative w-full select-none overflow-hidden rounded-[28px] border border-gold/25 bg-black shadow-[0_30px_80px_-30px_rgb(0_0_0/0.9)]'
+        }
+        style={immersive ? undefined : { aspectRatio: '16 / 9', maxHeight: '74vh' }}
       >
+        {/* In fullscreen the page HUD is hidden behind the view — show the essentials here. */}
+        {immersive && (
+          <div className="pointer-events-none absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-gold/30 bg-black/65 px-3 py-1.5 backdrop-blur-sm">
+            <span className="text-xs font-bold uppercase tracking-[0.18em]" style={{ color: 'var(--level-accent)' }}>
+              Lvl {view.level.id} · {view.level.name}
+            </span>
+            <TimerDisplay size="sm" />
+            <BalanceDisplay balance={run.balance} />
+            <span className="font-mono text-xs text-muted">Ziel {formatCoins(run.target)}</span>
+          </div>
+        )}
 
         {/* crosshair */}
         <div className="pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 shadow-[0_0_6px_rgb(0_0_0)]" />
@@ -494,12 +532,12 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
         )}
 
         <button
-          onClick={() => wrapRef.current?.requestFullscreen?.()}
+          onClick={toggleFullscreen}
           className="absolute bottom-3 right-3 z-10 rounded-lg border border-line bg-black/60 p-2 text-muted transition hover:text-gold-bright"
-          aria-label="Vollbild"
-          title="Vollbild"
+          aria-label={immersive ? 'Vollbild beenden' : 'Vollbild'}
+          title={immersive ? 'Vollbild beenden (Esc)' : 'Vollbild – bleibt auch an den Tischen aktiv'}
         >
-          <Maximize2 size={16} />
+          {immersive ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
       </div>
       <p className="mt-2 text-center text-xs text-faint">

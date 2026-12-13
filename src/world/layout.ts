@@ -56,7 +56,6 @@ export const PLANTS = [
   { x: 1520, y: 930 },
   { x: 80, y: 360 },
   { x: 1520, y: 360 },
-  { x: 800, y: 600 },
 ];
 export const PLANT_R = 26;
 
