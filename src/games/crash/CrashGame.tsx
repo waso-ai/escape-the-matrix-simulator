@@ -1,13 +1,16 @@
 import { motion } from 'framer-motion';
 import { HandCoins, Rocket } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { BetSelector, defaultBet } from '../../components/BetSelector';
 import { Button } from '../../components/Button';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
 import { formatCoins } from '../../systems/EconomySystem';
 import { sfx } from '../../systems/SoundSystem';
-import { CRASH_GROWTH, CRASH_MAX, crashPayout, drawCrashPoint, multiplierAt, timeToReach } from './crashLogic';
+import { useLostRound } from '../../hooks/useLostRound';
+import type { RoundView } from '../../shared/rounds';
+import { CRASH_GROWTH, CRASH_MAX, crashPayout, multiplierAt } from '../../shared/logic/crash';
 
 type Phase = 'idle' | 'flying' | 'crashed' | 'cashed';
 
@@ -16,7 +19,6 @@ const fmt = (m: number) => m.toLocaleString('de-AT', { minimumFractionDigits: 2,
 export default function CrashGame() {
   const { session, balance, minBet, running } = useCasino();
   const speed = useSpeed();
-  const growth = CRASH_GROWTH / speed;
   const [bet, setBet] = useState(() => defaultBet(minBet, balance));
   const [auto, setAuto] = useState('2');
   const [phase, setPhase] = useState<Phase>('idle');
@@ -29,70 +31,59 @@ export default function CrashGame() {
 
   const tx = useRef<string | null>(null);
   const stakeRef = useRef(0);
-  const crashRef = useRef(1);
+  const growthRef = useRef(CRASH_GROWTH);
   const startRef = useRef(0);
-  const timers = useRef<number[]>([]);
   const frame = useRef(0);
+  const unsubscribe = useRef<() => void>(() => {});
   const busy = useRef(false);
   const doneRef = useRef(true);
+  const [leaving, setLeaving] = useState(false);
 
-  useEffect(
-    () => () => {
-      timers.current.forEach((t) => window.clearTimeout(t));
-      cancelAnimationFrame(frame.current);
-    },
-    [],
-  );
-
-  const stopTimers = () => {
-    timers.current.forEach((t) => window.clearTimeout(t));
-    timers.current = [];
+  const stop = () => {
+    doneRef.current = true;
     cancelAnimationFrame(frame.current);
-  };
-
-  const cashOut = (at: number) => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    stopTimers();
-    const m = Math.min(at, CRASH_MAX);
-    const returned = crashPayout(stakeRef.current, m);
-    if (tx.current) session.settleRound(tx.current, returned);
+    unsubscribe.current();
     tx.current = null;
-    setCashedAt(m);
-    setMult(m);
-    setPhase('cashed');
-    setHistory((h) => [crashRef.current, ...h].slice(0, 14));
-    const res = makeResult(stakeRef.current, returned, { title: 'Ausgestiegen', detail: `bei ×${fmt(m)}` });
+    setLeaving(false);
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => stop, []);
+
+  useLostRound(tx, phase === 'flying', () => {
+    stop();
+    setPhase('idle');
+  });
+
+  /** The round is over — decided by the round engine, never by this screen. */
+  const settle = (round: RoundView) => {
+    if (doneRef.current || round.data.game !== 'crash' || !round.done) return;
+    const { cashedAt: at, crashPoint } = round.data;
+    const point = crashPoint ?? 1;
+    stop();
+    session.finish(round.tx);
+    setCrashAt(point);
+    setCashedAt(at);
+    setMult(at ?? point);
+    setPhase(at === null ? 'crashed' : 'cashed');
+    setHistory((h) => [point, ...h].slice(0, 14));
+    const res = makeResult(round.wager, round.returned, at === null ? { title: 'Abgestürzt!', detail: `bei ×${fmt(point)}` } : { title: 'Ausgestiegen', detail: `bei ×${fmt(at)}` });
     setBanner(res);
-    res.kind === 'bigwin' ? sfx.bigWin() : sfx.win();
-    // Keep showing where it would have crashed.
-    setCrashAt(crashRef.current);
+    if (at === null) sfx.lose();
+    else res.kind === 'bigwin' ? sfx.bigWin() : sfx.win();
   };
 
-  const crash = () => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    stopTimers();
-    if (tx.current) session.settleRound(tx.current, 0);
-    tx.current = null;
-    setMult(crashRef.current);
-    setCrashAt(crashRef.current);
-    setPhase('crashed');
-    setHistory((h) => [crashRef.current, ...h].slice(0, 14));
-    setBanner(makeResult(stakeRef.current, 0, { title: 'Abgestürzt!', detail: `bei ×${fmt(crashRef.current)}` }));
-    sfx.lose();
-  };
+  const liveMult = () => Math.min(CRASH_MAX, multiplierAt((performance.now() - startRef.current) / 1000, growthRef.current));
 
   const start = async () => {
     if (busy.current || phase === 'flying') return;
     busy.current = true;
-    const id = await session.beginRound('crash', bet);
+    const target = Number(auto.replace(',', '.'));
+    const round = await session.play({ game: 'crash', auto: Number.isFinite(target) && target >= 1.01 ? target : null, fast: speed < 1 }, bet);
     busy.current = false;
-    if (!id) return;
-    tx.current = id;
-    stakeRef.current = bet;
-    const point = drawCrashPoint();
-    crashRef.current = point;
+    if (round?.data.game !== 'crash') return;
+    tx.current = round.tx;
+    stakeRef.current = round.wager;
+    growthRef.current = round.data.growth;
     doneRef.current = false;
     startRef.current = performance.now();
     setPhase('flying');
@@ -102,31 +93,25 @@ export default function CrashGame() {
     setBanner(null);
     setPoints([{ t: 0, m: 1 }]);
     sfx.spin();
-
-    // Settlement runs on timers, so it also works when the tab is in the background.
-    // Auto cash-out is scheduled first so it wins a tie with the crash (target ≤ crash point pays).
-    const target = Math.floor(Number(auto.replace(',', '.')) * 100) / 100;
-    if (Number.isFinite(target) && target >= 1.01 && target <= point) {
-      timers.current.push(window.setTimeout(() => cashOut(target), timeToReach(target, growth) * 1000));
-    }
-    timers.current.push(window.setTimeout(crash, timeToReach(point, growth) * 1000));
+    unsubscribe.current = session.onRound(round.tx, settle);
 
     const loop = () => {
+      if (doneRef.current) return;
       const t = (performance.now() - startRef.current) / 1000;
-      const m = Math.min(multiplierAt(t, growth), crashRef.current);
+      const m = liveMult();
       setMult(m);
       setPoints((p) => (p.length > 400 ? [...p.filter((_, i) => i % 2 === 0), { t, m }] : [...p, { t, m }]));
-      if (!doneRef.current) frame.current = requestAnimationFrame(loop);
+      frame.current = requestAnimationFrame(loop);
     };
     frame.current = requestAnimationFrame(loop);
   };
 
-  const manualCashOut = () => {
-    if (phase !== 'flying' || doneRef.current) return;
-    const t = (performance.now() - startRef.current) / 1000;
-    const m = multiplierAt(t, growth);
-    if (m >= crashRef.current) return crash();
-    cashOut(m);
+  const manualCashOut = async () => {
+    if (phase !== 'flying' || doneRef.current || leaving || !tx.current) return;
+    setLeaving(true);
+    const round = await session.act(tx.current, { a: 'cashout', at: liveMult() });
+    if (round) settle(round);
+    else setLeaving(false);
   };
 
   // Graph geometry
@@ -139,8 +124,8 @@ export default function CrashGame() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-      <div className="panel relative flex flex-col gap-4 overflow-hidden rounded-[28px] p-5 sm:p-7">
-        <div className="relative h-[320px] w-full overflow-hidden rounded-2xl border border-line bg-[linear-gradient(180deg,#0d0b12,#15111d)]">
+      <div className="panel relative flex flex-col gap-4 overflow-hidden rounded-[28px] p-5 max-md:gap-2 max-md:p-3 sm:p-7">
+        <div className="relative h-[230px] w-full md:h-[320px] overflow-hidden rounded-2xl border border-line bg-[linear-gradient(180deg,#0d0b12,#15111d)]">
           <svg viewBox="0 0 600 310" preserveAspectRatio="none" className="absolute inset-0 h-full w-full">
             {[0.25, 0.5, 0.75].map((f) => (
               <line key={f} x1="0" x2="600" y1={300 - f * 270} y2={300 - f * 270} stroke="rgb(255 255 255 / 0.05)" />
@@ -187,24 +172,26 @@ export default function CrashGame() {
         </div>
       </div>
 
-      <div className="panel flex flex-col gap-4 rounded-2xl p-5">
+      <div className="flex flex-col gap-4">
+      <ActionDock>
         {phase === 'flying' ? (
-          <Button variant="gold" size="lg" className="h-20 text-lg" onClick={manualCashOut} silent>
+          <Button variant="gold" size="lg" className="h-20 text-lg max-md:h-16" onClick={() => void manualCashOut()} disabled={leaving} silent>
             <HandCoins size={22} /> Aussteigen · {formatCoins(crashPayout(stakeRef.current, mult))}
           </Button>
         ) : (
           <>
             <BetSelector value={bet} onChange={setBet} />
-            <div>
-              <label className="mb-2 block text-xs uppercase tracking-[0.18em] text-muted" htmlFor="crash-auto">
+            <div className="max-md:flex max-md:items-center max-md:gap-3">
+              <label className="mb-2 block text-xs uppercase tracking-[0.18em] text-muted max-md:mb-0 max-md:flex-1 max-md:text-[11px] max-md:tracking-normal" htmlFor="crash-auto">
                 Automatisch aussteigen bei ×
               </label>
               <input
                 id="crash-auto"
+                inputMode="decimal"
                 value={auto}
                 onChange={(e) => setAuto(e.target.value.replace(/[^0-9.,]/g, ''))}
                 placeholder="leer = manuell"
-                className="h-11 w-full rounded-xl border border-line bg-black/40 px-3 font-mono text-lg font-bold text-gold-bright outline-none focus:border-gold/50"
+                className="h-11 w-full rounded-xl border border-line bg-black/40 px-3 max-md:w-32 font-mono text-lg font-bold text-gold-bright outline-none focus:border-gold/50"
               />
             </div>
             <Button variant="gold" size="lg" onClick={() => void start()} disabled={!running || bet > balance || bet < minBet} silent>
@@ -212,7 +199,8 @@ export default function CrashGame() {
             </Button>
           </>
         )}
-        <p className="text-xs leading-relaxed text-faint">
+      </ActionDock>
+      <p className="text-xs leading-relaxed text-faint md:px-2">
           Der Multiplikator steigt, bis die Rakete abstürzt. Steig vorher aus, um deinen Einsatz × Multiplikator zu gewinnen. Etwa 3 % der Runden stürzen sofort ab. RTP 97 %.
         </p>
       </div>

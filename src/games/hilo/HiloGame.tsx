@@ -1,45 +1,50 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowDown, ArrowUp, HandCoins } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { forwardRef, useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { BetSelector, defaultBet } from '../../components/BetSelector';
 import { Button } from '../../components/Button';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino } from '../../hooks/useCasino';
 import { formatCoins } from '../../systems/EconomySystem';
 import { sfx } from '../../systems/SoundSystem';
+import { useLostRound } from '../../hooks/useLostRound';
+import type { RoundData, RoundView } from '../../shared/rounds';
 import {
-  HILO_MAX,
   RANK_LABELS,
-  drawHiloCard,
   hiloPayout,
-  isCorrect,
   stepMultiplier,
   winProbability,
   type Guess,
   type HiloCard,
-} from './hiloLogic';
+} from '../../shared/logic/hilo';
 
-function BigCard({ card }: { card: HiloCard }) {
+type HiloData = Extract<RoundData, { game: 'hilo' }>;
+/** Shown until the first round brings a real card. */
+const START: HiloCard = { rank: 8, suit: '♠', id: 0 };
+const END_TITLES = { cashout: 'Ausgezahlt', wrong: 'Falsch geraten', tie: 'Gleich – verloren', max: 'Maximum erreicht!' };
+
+const BigCard = forwardRef<HTMLDivElement, { card: HiloCard }>(function BigCard({ card }, ref) {
   const red = card.suit === '♥' || card.suit === '♦';
   return (
     <motion.div
-      key={card.id}
+      ref={ref}
       initial={{ rotateY: 90, opacity: 0, y: -20 }}
       animate={{ rotateY: 0, opacity: 1, y: 0 }}
       transition={{ type: 'spring', stiffness: 260, damping: 22 }}
-      className={`relative flex h-52 w-36 flex-col justify-between rounded-2xl border border-[#d8ccb0] bg-[linear-gradient(160deg,#fffdf7,#f1eadb)] p-3 shadow-[0_20px_40px_-12px_rgb(0_0_0/0.8)] ${red ? 'text-[#c8283c]' : 'text-[#16131b]'}`}
+      className={`relative flex h-52 w-36 max-md:h-44 max-md:w-[122px] flex-col justify-between rounded-2xl border border-[#d8ccb0] bg-[linear-gradient(160deg,#fffdf7,#f1eadb)] p-3 shadow-[0_20px_40px_-12px_rgb(0_0_0/0.8)] ${red ? 'text-[#c8283c]' : 'text-[#16131b]'}`}
     >
       <span className="font-display text-3xl font-black leading-none">{RANK_LABELS[card.rank - 1]}</span>
       <span className="absolute inset-0 flex items-center justify-center text-7xl">{card.suit}</span>
       <span className="self-end font-display text-3xl font-black leading-none rotate-180">{RANK_LABELS[card.rank - 1]}</span>
     </motion.div>
   );
-}
+});
 
 export default function HiloGame() {
   const { session, balance, minBet, running } = useCasino();
   const [bet, setBet] = useState(() => defaultBet(minBet, balance));
-  const [card, setCard] = useState<HiloCard>(() => drawHiloCard());
+  const [card, setCard] = useState<HiloCard>(START);
   const [trail, setTrail] = useState<HiloCard[]>([]);
   const [active, setActive] = useState(false);
   const [mult, setMult] = useState(1);
@@ -49,14 +54,29 @@ export default function HiloGame() {
   const stakeRef = useRef(0);
   const busy = useRef(false);
 
+  const finish = (round: RoundView, data: HiloData) => {
+    tx.current = null;
+    session.finish(round.tx);
+    setActive(false);
+    const res = makeResult(round.wager, round.returned, { title: data.end ? END_TITLES[data.end] : undefined });
+    setBanner(res);
+    round.returned > round.wager ? (res.kind === 'bigwin' ? sfx.bigWin() : sfx.win()) : sfx.lose();
+  };
+
+  useLostRound(tx, active, () => {
+    tx.current = null;
+    setActive(false);
+  });
+
   const start = async () => {
     if (active || busy.current) return;
     busy.current = true;
-    const id = await session.beginRound('hilo', bet);
+    const round = await session.play({ game: 'hilo' }, bet);
     busy.current = false;
-    if (!id) return;
-    tx.current = id;
-    stakeRef.current = bet;
+    if (round?.data.game !== 'hilo') return;
+    tx.current = round.tx;
+    stakeRef.current = round.wager;
+    setCard(round.data.card);
     setActive(true);
     setMult(1);
     setSteps(0);
@@ -65,44 +85,33 @@ export default function HiloGame() {
     sfx.card();
   };
 
-  const finish = (returned: number, title?: string) => {
-    if (tx.current) session.settleRound(tx.current, returned);
-    tx.current = null;
-    setActive(false);
-    const res = makeResult(stakeRef.current, returned, { title });
-    setBanner(res);
-    returned > stakeRef.current ? (res.kind === 'bigwin' ? sfx.bigWin() : sfx.win()) : sfx.lose();
-  };
-
-  const guess = (g: Guess) => {
-    if (!active || busy.current || winProbability(card.rank, g) === 0) return;
-    const next = drawHiloCard();
-    const ok = isCorrect(card.rank, next.rank, g);
-    const newMult = mult * stepMultiplier(card.rank, g);
-    setTrail((t) => [card, ...t].slice(0, 8));
-    setCard(next);
-    sfx.card();
-    if (!ok) {
-      finish(0, next.rank === card.rank ? 'Gleich – verloren' : 'Falsch geraten');
-      return;
+  const decide = async (a: Guess | 'cashout') => {
+    if (!active || busy.current || !tx.current) return;
+    busy.current = true;
+    const round = await session.act(tx.current, { a });
+    busy.current = false;
+    if (round?.data.game !== 'hilo') return;
+    const { data } = round;
+    if (data.card.id !== card.id) {
+      setTrail((t) => [card, ...t].slice(0, 8));
+      setCard(data.card);
+      sfx.card();
     }
-    setMult(newMult);
-    setSteps((s) => s + 1);
-    if (newMult >= HILO_MAX) finish(hiloPayout(stakeRef.current, newMult), 'Maximum erreicht!');
+    setMult(data.mult);
+    setSteps(data.steps);
+    if (round.done) finish(round, data);
   };
 
-  const cashOut = () => {
-    if (!active || steps === 0) return;
-    finish(hiloPayout(stakeRef.current, mult), 'Ausgezahlt');
-  };
+  const guess = (g: Guess) => void decide(g);
+  const cashOut = () => void (steps > 0 && decide('cashout'));
 
   const pHigher = winProbability(card.rank, 'higher');
   const pLower = winProbability(card.rank, 'lower');
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-      <div className="felt flex min-h-[480px] flex-col items-center justify-center gap-6 rounded-[32px] p-6">
-        <div className="flex items-center gap-8">
+      <div className="felt flex min-h-[480px] flex-col items-center justify-center gap-6 rounded-[32px] p-6 max-md:min-h-[330px] max-md:gap-3 max-md:rounded-3xl max-md:p-3">
+        <div className="flex items-center gap-8 max-md:gap-4">
           <div className="flex flex-col-reverse items-center gap-1 opacity-70">
             {trail.slice(0, 4).map((c) => (
               <span key={c.id} className="rounded-md bg-white/90 px-2 py-0.5 font-display text-sm font-black text-ink">
@@ -112,11 +121,11 @@ export default function HiloGame() {
             ))}
           </div>
           <AnimatePresence mode="popLayout">
-            <BigCard card={card} />
+            <BigCard key={card.id} card={card} />
           </AnimatePresence>
           <div className="text-center">
             <div className="text-xs uppercase tracking-[0.2em] text-white/60">Multiplikator</div>
-            <motion.div key={mult} initial={{ scale: 1.3 }} animate={{ scale: 1 }} className="font-mono text-4xl font-bold text-gold-bright">
+            <motion.div key={mult} initial={{ scale: 1.3 }} animate={{ scale: 1 }} className="font-mono text-3xl font-bold text-gold-bright sm:text-4xl">
               ×{mult.toLocaleString('de-AT', { maximumFractionDigits: 2 })}
             </motion.div>
             {active && (
@@ -127,7 +136,8 @@ export default function HiloGame() {
         <ResultBanner result={banner} />
       </div>
 
-      <div className="panel flex flex-col gap-4 rounded-2xl p-5">
+      <div className="flex flex-col gap-4">
+      <ActionDock>
         {!active ? (
           <>
             <BetSelector value={bet} onChange={setBet} disabled={active} />
@@ -160,7 +170,8 @@ export default function HiloGame() {
             </Button>
           </>
         )}
-        <p className="text-xs leading-relaxed text-faint">
+      </ActionDock>
+      <p className="text-xs leading-relaxed text-faint md:px-2">
           Rate, ob die nächste Karte höher oder tiefer ist. Gleicher Wert verliert. Jeder Treffer multipliziert deinen Gewinn – zahl aus, bevor du falsch liegst. Hausvorteil 3 % pro Zug.
         </p>
       </div>

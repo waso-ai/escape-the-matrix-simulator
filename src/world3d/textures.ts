@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { WHEEL_COLORS, WHEEL_SEGMENTS } from '../games/wheel/wheelLogic';
-import { WHEEL_ORDER, colorOf } from '../games/roulette/rouletteLogic';
+import { WHEEL_COLORS, WHEEL_SEGMENTS } from '../shared/logic/wheel';
+import { WHEEL_ORDER, colorOf } from '../shared/logic/roulette';
 
 /** All textures are drawn procedurally on canvases — no image assets needed. */
 export function canvasTexture(w: number, h: number, draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void) {

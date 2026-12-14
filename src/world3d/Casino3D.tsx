@@ -10,6 +10,7 @@ import { GAMES, type GameDefinition } from '../data/games';
 import type { GameId } from '../shared/games';
 import { getLevel } from '../shared/levels';
 import { sfx } from '../systems/SoundSystem';
+import { isTouchDevice, useIsPhone } from '../hooks/useMedia';
 import { SPAWN, TABLES, WORLD_H, WORLD_W, frontSpot, isFree, moveWithCollision, nearbyTable } from '../world/layout';
 import type { OtherAvatar } from '../world/CasinoWorld';
 import { S, makeHands, makePartner, to3 } from './models';
@@ -62,8 +63,6 @@ export function webglAvailable() {
   }
 }
 
-const isTouch = () => typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0) && matchMedia('(pointer: coarse)').matches;
-
 /** First-person 3D casino: walk at eye height, only your hands are visible. */
 export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove, fallback }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -73,7 +72,8 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
   const [locked, setLocked] = useState(false);
   const [near, setNear] = useState<GameDefinition | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [touch] = useState(isTouch);
+  const [touch] = useState(isTouchDevice);
+  const phone = useIsPhone();
   const { view, run } = useCasino();
 
   // Fullscreen applies to the whole app (not just this view), so it stays on when you sit
@@ -422,7 +422,7 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
             ? 'fixed inset-0 z-[45] select-none overflow-hidden bg-black'
             : 'relative w-full select-none overflow-hidden rounded-[28px] border border-gold/25 bg-black shadow-[0_30px_80px_-30px_rgb(0_0_0/0.9)]'
         }
-        style={immersive ? undefined : { aspectRatio: '16 / 9', maxHeight: '74vh' }}
+        style={immersive ? undefined : { aspectRatio: phone ? '4 / 5' : '16 / 9', maxHeight: '74vh' }}
       >
         {/* In fullscreen the page HUD is hidden behind the view — show the essentials here. */}
         {immersive && (
@@ -440,7 +440,7 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
         <div className="pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 shadow-[0_0_6px_rgb(0_0_0)]" />
 
         {/* minimap */}
-        <svg viewBox={`0 0 ${WORLD_W} ${WORLD_H}`} className="pointer-events-none absolute right-3 top-3 w-[22%] min-w-[120px] rounded-xl border border-gold/30 bg-black/55 backdrop-blur-sm">
+        <svg viewBox={`0 0 ${WORLD_W} ${WORLD_H}`} className="pointer-events-none absolute right-3 top-3 w-[22%] min-w-[110px] rounded-xl border border-gold/30 bg-black/55 backdrop-blur-sm">
           <rect x="34" y="34" width={WORLD_W - 68} height={WORLD_H - 68} fill="none" stroke="rgb(233 196 106 / 0.35)" strokeWidth="6" rx="20" />
           <line x1="34" x2="700" y1="324" y2="324" stroke="#8f1c2e" strokeWidth="10" />
           <line x1="900" x2={WORLD_W - 34} y1="324" y2="324" stroke="#8f1c2e" strokeWidth="10" />
@@ -491,7 +491,7 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
-              className="absolute bottom-[8%] left-1/2 z-10 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-gold/50 bg-ink/85 px-4 py-2.5 shadow-[0_10px_30px_rgb(0_0_0/0.7)] backdrop-blur"
+              className="absolute bottom-[8%] left-1/2 max-md:bottom-auto max-md:top-[30%] max-md:whitespace-nowrap z-10 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-gold/50 bg-ink/85 px-4 py-2.5 shadow-[0_10px_30px_rgb(0_0_0/0.7)] backdrop-blur"
             >
               {nearLocked ? (
                 <span className="flex items-center gap-2 text-sm text-muted">
@@ -521,19 +521,19 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
 
         {/* touch controls */}
         {touch && (
-          <div className="absolute bottom-4 left-4 z-10 grid grid-cols-3 gap-1.5">
+          <div className="absolute bottom-3 left-3 z-10 grid grid-cols-3 gap-1">
             <span />
-            <button className="h-12 w-12 rounded-xl border border-gold/40 bg-black/60 text-gold-bright" {...hold(1, 0)} aria-label="Vorwärts">▲</button>
+            <button className="h-11 w-11 touch-none rounded-xl border border-gold/30 bg-black/35 text-gold-bright/80 active:bg-gold/30" {...hold(1, 0)} aria-label="Vorwärts">▲</button>
             <span />
-            <button className="h-12 w-12 rounded-xl border border-gold/40 bg-black/60 text-gold-bright" {...hold(0, 1)} aria-label="Links drehen">◀</button>
-            <button className="h-12 w-12 rounded-xl border border-gold/40 bg-black/60 text-gold-bright" {...hold(-1, 0)} aria-label="Zurück">▼</button>
-            <button className="h-12 w-12 rounded-xl border border-gold/40 bg-black/60 text-gold-bright" {...hold(0, -1)} aria-label="Rechts drehen">▶</button>
+            <button className="h-11 w-11 touch-none rounded-xl border border-gold/30 bg-black/35 text-gold-bright/80 active:bg-gold/30" {...hold(0, 1)} aria-label="Links drehen">◀</button>
+            <button className="h-11 w-11 touch-none rounded-xl border border-gold/30 bg-black/35 text-gold-bright/80 active:bg-gold/30" {...hold(-1, 0)} aria-label="Zurück">▼</button>
+            <button className="h-11 w-11 touch-none rounded-xl border border-gold/30 bg-black/35 text-gold-bright/80 active:bg-gold/30" {...hold(0, -1)} aria-label="Rechts drehen">▶</button>
           </div>
         )}
 
         <button
           onClick={toggleFullscreen}
-          className="absolute bottom-3 right-3 z-10 rounded-lg border border-line bg-black/60 p-2 text-muted transition hover:text-gold-bright"
+          className="absolute bottom-3 right-3 z-10 flex items-center justify-center rounded-lg border border-line bg-black/60 p-2 text-muted max-md:h-11 max-md:w-11 transition hover:text-gold-bright"
           aria-label={immersive ? 'Vollbild beenden' : 'Vollbild'}
           title={immersive ? 'Vollbild beenden (Esc)' : 'Vollbild – bleibt auch an den Tischen aktiv'}
         >

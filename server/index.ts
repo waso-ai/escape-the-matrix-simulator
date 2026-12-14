@@ -13,14 +13,18 @@ import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { GAME_BY_ID, isGameId, type GameId } from '../src/shared/games.ts';
 import { getLevel } from '../src/shared/levels.ts';
-import { WS_PATH, type ClientMsg, type NetFeedItem, type NetProposal, type NetSummary, type RoomPhase, type RoomSnapshot, type ServerMsg } from '../src/shared/protocol.ts';
+import { PROTOCOL_VERSION, WS_PATH, type ClientMsg, type NetFeedItem, type NetProposal, type NetSummary, type RoomPhase, type RoomSnapshot, type ServerMsg } from '../src/shared/protocol.ts';
 import { COOP_QUESTS, applyQuestEvent, levelQuestDef, rewardWithBonus, type QuestDef, type QuestEvent, type QuestStates } from '../src/shared/quests.ts';
-import { createRun, placeBet, raiseBet, setElapsed, settleBet, startRun, type RunState } from '../src/shared/run.ts';
+import { CRASH_GRACE_MS } from '../src/shared/rounds.ts';
+import { createRun, startRun, type RunState, type SettleOutcome } from '../src/shared/run.ts';
+import { RunRuntime } from '../src/shared/runtime.ts';
 import { applyPurchase, computeEffects, consumeStock, purchaseInfo, type ConsumableStock, type OwnedUpgrades } from '../src/shared/upgrades.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const MAX_PLAYERS = 2;
 const ROOM_TTL_MS = 30 * 60_000;
+/** Decided rounds are credited after this time even if the client never reports back. */
+const AUTO_FINISH_MS = 20_000;
 
 interface Player {
   id: string;
@@ -41,6 +45,8 @@ interface Room {
   levelIndex: number;
   highestLevelIndex: number;
   run: RunState | null;
+  /** Decides all rounds of the running level; holds everything clients must not know. */
+  rt: RunRuntime | null;
   runStartedAt: number;
   feed: NetFeedItem[];
   upgrades: OwnedUpgrades;
@@ -91,8 +97,9 @@ function effects(room: Room) {
 /** Bring the authoritative clock up to date; may fail the level on time-out. */
 function syncClock(room: Room) {
   if (!room.run || room.run.status !== 'running') return;
-  const { run, events } = setElapsed(room.run, Date.now() - room.runStartedAt);
-  room.run = run;
+  if (!room.rt) return;
+  const events = room.rt.setElapsed(Date.now() - room.runStartedAt);
+  room.run = room.rt.run;
   if (events.length) {
     handleQuestEvents(room, events);
     finishLevel(room);
@@ -180,6 +187,7 @@ function finishLevel(room: Room) {
 function startLevel(room: Room) {
   const fx = computeEffects(room.upgrades, room.stock);
   room.run = startRun(createRun(room.levelIndex, fx, Math.random));
+  room.rt = new RunRuntime(room.run, computeEffects(room.upgrades));
   room.stock = consumeStock(room.stock);
   room.runStartedAt = Date.now();
   room.phase = 'playing';
@@ -198,11 +206,67 @@ function maybeStart(room: Room) {
   if (room.players.every((p) => p.ready || !p.socket)) startLevel(room);
 }
 
+// ---------------------------------------------------------------- rounds (decided only here)
+function credit(room: Room, me: Player, out: SettleOutcome | null) {
+  if (!room.rt || !out) return;
+  room.run = room.rt.run;
+  if (!out.ok || !out.game) return;
+  const net = out.returned - out.wager;
+  const g = GAME_BY_ID[out.game].name;
+  feed(room, {
+    player: me.id,
+    playerName: me.name,
+    kind: net > 0 ? 'win' : net < 0 ? 'lose' : 'push',
+    text: net > 0 ? `${me.name} hat bei ${g} ${net} Coins gewonnen` : net < 0 ? `${me.name} hat bei ${g} ${-net} Coins verloren` : `${me.name}: ${g} – Einsatz zurück`,
+    amount: net,
+    balance: out.run.balance,
+  });
+  if (out.cashback > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Cashback: ${out.cashback} Coins zurück`, amount: out.cashback });
+  if (out.streakBonus > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Lucky Streak! +${out.streakBonus} Coins`, amount: out.streakBonus });
+  handleQuestEvents(room, out.events);
+  if (out.run.status !== 'running') finishLevel(room);
+}
+
+function closeRounds(room: Room, me: Player) {
+  if (!room.rt || room.phase !== 'playing') return;
+  room.rt.closeOpen(me.id, Date.now()).forEach((out) => credit(room, me, out));
+  room.run = room.rt.run;
+}
+
+function finishRound(room: Room, me: Player, tx: string) {
+  const out = room.rt?.finish(tx, me.id) ?? null;
+  if (!out) return;
+  credit(room, me, out);
+  broadcast(room);
+}
+
+/** Crash ends by itself; a decided round is credited sooner or later in any case. */
+function watchRound(room: Room, me: Player, tx: string, done: boolean) {
+  const rt = room.rt;
+  if (!rt) return;
+  if (done) {
+    setTimeout(() => room.rt === rt && finishRound(room, me, tx), AUTO_FINISH_MS).unref();
+    return;
+  }
+  const due = rt.dueAt(tx, CRASH_GRACE_MS);
+  if (due === null) return;
+  setTimeout(() => {
+    const view = room.rt === rt ? rt.resolveDue(tx, Date.now() + 5, CRASH_GRACE_MS) : null;
+    if (!view) return;
+    send(me.socket, { t: 'round', round: view });
+    watchRound(room, me, tx, true);
+  }, Math.max(0, due - Date.now())).unref();
+}
+
 // ---------------------------------------------------------------- message handling
 function handle(ws: WebSocket, msg: ClientMsg) {
   const info = socketInfo.get(ws);
   const room = info ? rooms.get(info.code) : undefined;
   const me = room?.players.find((p) => p.id === info?.playerId);
+
+  if ((msg.t === 'create' || msg.t === 'join' || msg.t === 'rejoin') && msg.v !== PROTOCOL_VERSION) {
+    return send(ws, { t: 'error', message: 'Website und Spielserver haben verschiedene Versionen. Lade die Seite neu – hilft das nicht, muss der Server aktualisiert werden.', fatal: true });
+  }
 
   switch (msg.t) {
     case 'create': {
@@ -216,6 +280,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
         levelIndex: 0,
         highestLevelIndex: 0,
         run: null,
+        rt: null,
         runStartedAt: 0,
         feed: [],
         upgrades: {},
@@ -254,11 +319,8 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       if (p.socket && p.socket !== ws) p.socket.close();
       p.socket = ws;
       socketInfo.set(ws, { code: r.code, playerId: p.id });
-      // Rounds that were open when the connection dropped are forfeited (the stake stays lost).
-      if (r.run) {
-        const open = Object.fromEntries(Object.entries(r.run.open).filter(([, o]) => o.player !== p.id));
-        r.run = { ...r.run, open };
-      }
+      // After a short connection loss open rounds simply go on; after a page reload they are wrapped up.
+      if (msg.fresh) closeRounds(r, p);
       send(ws, { t: 'welcome', code: r.code, playerId: p.id, secret: p.secret });
       feed(r, { player: p.id, playerName: p.name, kind: 'info', text: `${p.name} ist wieder verbunden` });
       broadcast(r);
@@ -270,9 +332,9 @@ function handle(ws: WebSocket, msg: ClientMsg) {
 
   switch (msg.t) {
     case 'leave': {
+      closeRounds(room, me);
       room.players = room.players.filter((p) => p.id !== me.id);
       socketInfo.delete(ws);
-      if (room.run) room.run = { ...room.run, open: Object.fromEntries(Object.entries(room.run.open).filter(([, o]) => o.player !== me.id)) };
       if (room.players.length === 0) {
         rooms.delete(room.code);
         return;
@@ -290,57 +352,44 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       broadcast(room);
       return;
     }
-    case 'bet': {
+    case 'play': {
       syncClock(room);
-      if (room.phase !== 'playing' || !room.run || !isGameId(msg.game)) {
+      if (room.phase !== 'playing' || !room.rt) {
         send(ws, { t: 'ack', req: msg.req, ok: false, reason: 'Kein aktives Level' });
         broadcast(room);
         return;
       }
-      if (GAME_BY_ID[msg.game].unlockLevel > room.highestLevelIndex) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: 'Spiel gesperrt' });
-      const res = placeBet(room.run, String(msg.tx), Number(msg.wager), msg.game, me.id);
+      const tx = String(msg.tx).slice(0, 80);
+      const game = (msg.input as { game?: unknown } | null)?.game;
+      const now = Date.now();
+      if (!room.rt.rounds.has(tx)) room.rt.closeBlocking(me.id, game, now).forEach((out) => credit(room, me, out));
+      const res = room.rt.play(tx, me.id, Number(msg.wager), msg.input, room.highestLevelIndex, now);
+      room.run = room.rt.run;
+      if (res.ok) me.game = res.view.game;
+      broadcast(room); // state first, so the client already knows the round when the answer arrives
       if (!res.ok) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: res.reason });
-      room.run = res.run;
-      me.game = msg.game;
-      send(ws, { t: 'ack', req: msg.req, ok: true });
-      broadcast(room);
+      send(ws, { t: 'ack', req: msg.req, ok: true, round: res.view });
+      watchRound(room, me, tx, res.view.done);
       return;
     }
-    case 'raise': {
+    case 'act': {
       syncClock(room);
-      if (!room.run || room.run.open[msg.tx]?.player !== me.id) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: 'Runde nicht aktiv' });
-      const res = raiseBet(room.run, String(msg.tx), Number(msg.amount));
-      if (!res.ok) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: res.reason });
-      room.run = res.run;
-      send(ws, { t: 'ack', req: msg.req, ok: true });
-      broadcast(room);
+      const tx = String(msg.tx);
+      const before = room.rt?.rounds.get(tx)?.done;
+      const res = room.rt && msg.action && typeof msg.action === 'object' ? room.rt.act(tx, me.id, msg.action, Date.now()) : null;
+      if (!room.rt || !res || !res.ok) return send(ws, { t: 'ack', req: msg.req, ok: false, reason: res && !res.ok ? res.reason : 'Runde nicht aktiv' });
+      const raised = room.run !== room.rt.run;
+      room.run = room.rt.run;
+      if (raised) broadcast(room);
+      send(ws, { t: 'ack', req: msg.req, ok: true, round: res.view });
+      if (res.view.done && !before) watchRound(room, me, tx, true);
       return;
     }
-    case 'settle': {
+    case 'finish': {
       syncClock(room);
-      if (!room.run || room.run.open[msg.tx]?.player !== me.id) return;
-      const out = settleBet(room.run, String(msg.tx), Number(msg.returned), effects(room));
-      room.run = out.run;
-      if (out.ok && out.game) {
-        const net = out.returned - out.wager;
-        const g = GAME_BY_ID[out.game].name;
-        feed(room, {
-          player: me.id,
-          playerName: me.name,
-          kind: net > 0 ? 'win' : net < 0 ? 'lose' : 'push',
-          text: net > 0 ? `${me.name} hat bei ${g} ${net} Coins gewonnen` : net < 0 ? `${me.name} hat bei ${g} ${-net} Coins verloren` : `${me.name}: ${g} – Einsatz zurück`,
-          amount: net,
-          balance: out.run.balance,
-        });
-        if (out.cashback > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Cashback: ${out.cashback} Coins zurück`, amount: out.cashback });
-        if (out.streakBonus > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Lucky Streak! +${out.streakBonus} Coins`, amount: out.streakBonus });
-        handleQuestEvents(room, out.events);
-        if (out.run.status !== 'running') finishLevel(room);
-      }
-      broadcast(room);
+      if (room.phase === 'playing') finishRound(room, me, String(msg.tx));
       return;
-    }
-    case 'hardcore': {
+    }    case 'hardcore': {
       // Only between levels (lobby or shop), never during a running attempt.
       if (room.phase !== 'lobby' && room.phase !== 'shop') return send(ws, { t: 'error', message: 'Der Modus kann nur zwischen den Levels geändert werden.' });
       const on = msg.on === true;
@@ -362,6 +411,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
     }
     case 'game': {
       me.game = msg.game && isGameId(msg.game) ? msg.game : null;
+      if (!me.game) closeRounds(room, me); // left the table
       broadcast(room);
       return;
     }

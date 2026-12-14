@@ -31,7 +31,7 @@ export const GAME_META: GameMeta[] = [
 export const GAME_BY_ID = Object.fromEntries(GAME_META.map((g) => [g.id, g])) as Record<GameId, GameMeta>;
 
 export function isGameId(v: unknown): v is GameId {
-  return typeof v === 'string' && v in GAME_BY_ID;
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(GAME_BY_ID, v);
 }
 
 export function isUnlocked(game: GameId, highestLevelIndex: number) {

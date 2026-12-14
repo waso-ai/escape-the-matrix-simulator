@@ -1,9 +1,11 @@
 import { motion } from 'framer-motion';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { BetSelector, defaultBet } from '../../components/BetSelector';
 import { Button } from '../../components/Button';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
+import { useIsPhone } from '../../hooks/useMedia';
 import { sfx } from '../../systems/SoundSystem';
 import { SlotLever } from './SlotLever';
 import { SlotSymbolIcon } from './SlotSymbolIcon';
@@ -20,9 +22,8 @@ import {
   spinStops,
   type LineWin,
   type SymbolId,
-} from './slotsLogic';
+} from '../../shared/logic/slots';
 
-const CELL = 92; // px height of one symbol cell
 const LINE_COLORS = ['#ffe4a0', '#5ee1ff', '#ff6b8b', '#4fe39a', '#b38cff'];
 const LINE_NAMES = ['Mitte', 'Oben', 'Unten', 'V-Form', 'Dach'];
 
@@ -57,6 +58,8 @@ function LineDiagram({ line }: { line: number }) {
 export default function SlotsGame() {
   const { session, balance, minBet, running } = useCasino();
   const speed = useSpeed();
+  const phone = useIsPhone();
+  const CELL = phone ? 70 : 92; // px height of one symbol cell
   // The stake is spread over 5 lines, so it goes in steps of 5 (≥ 1 coin per line):
   // that way every line win is a whole number of coins and nothing gets rounded away.
   const LINES = PAYLINES.length;
@@ -86,11 +89,11 @@ export default function SlotsGame() {
   const spin = useCallback(async () => {
     if (spinning || busy.current || !canAfford) return;
     busy.current = true;
-    const tx = await session.beginRound('slots', bet);
+    const round = await session.play({ game: 'slots' }, bet);
     busy.current = false;
-    if (!tx) return;
-    const stake = bet;
-    const next = spinStops();
+    if (round?.data.game !== 'slots') return;
+    const { tx, wager: stake } = round;
+    const next = round.data.stops;
     const nextGrid = gridFromStops(next);
     const tense = anticipation(nextGrid);
     const id = ++spinCounter.current;
@@ -114,7 +117,7 @@ export default function SlotsGame() {
 
     window.setTimeout(() => {
       const outcome = evaluateGrid(nextGrid, stake);
-      session.settleRound(tx, outcome.returned);
+      session.finish(tx);
       setStops(next);
       setReels(nextGrid.map((col) => ({ path: col, spinId: id, duration: 0 })));
       setWins(outcome.wins);
@@ -244,11 +247,11 @@ export default function SlotsGame() {
                               <motion.div
                                 animate={isWin ? { scale: [1, 1.18, 1] } : { scale: 1 }}
                                 transition={isWin ? { duration: 0.8, repeat: Infinity, ease: 'easeInOut' } : undefined}
-                                className={`flex h-[78px] w-[78%] items-center justify-center rounded-xl ${isWin ? 'bg-gold/15 ring-1 ring-gold/60' : ''} ${
+                                className={`flex h-[85%] w-[78%] items-center justify-center rounded-xl ${isWin ? 'bg-gold/15 ring-1 ring-gold/60' : ''} ${
                                   !spinning && wins.length > 0 && i < ROWS && !isWin ? 'opacity-45' : ''
                                 }`}
                               >
-                                <SlotSymbolIcon id={sym} size={44} />
+                                <SlotSymbolIcon id={sym} size={phone ? 34 : 44} />
                               </motion.div>
                             </div>
                           );
@@ -302,7 +305,7 @@ export default function SlotsGame() {
               </div>
             </div>
           </div>
-          <div className="-ml-1 pt-6">
+          <div className="-ml-1 pt-6 max-md:hidden">
             <SlotLever onPull={() => void spin()} disabled={!running || spinning || !canAfford} />
           </div>
         </div>
@@ -356,9 +359,9 @@ export default function SlotsGame() {
       </div>
 
       <div className="flex flex-col gap-4">
-        <div className="panel flex flex-col gap-4 rounded-2xl p-5">
+        <ActionDock>
           <BetSelector value={bet} onChange={setBet} disabled={spinning} label="Einsatz pro Dreh" />
-          <div className="flex justify-between text-sm text-muted">
+          <div className="flex justify-between text-sm text-muted max-md:text-xs">
             <span>5 Gewinnlinien · Einsatz in 5er-Schritten</span>
             <span className="font-mono text-text">{fmt(lineBet)} / Linie</span>
           </div>
@@ -368,10 +371,10 @@ export default function SlotsGame() {
             </p>
           )}
           <Button variant="gold" size="lg" onClick={() => void spin()} disabled={!running || spinning || !canAfford} silent>
-            {spinning ? 'Walzen drehen …' : 'Drehen (oder Hebel ziehen)'}
+            {spinning ? 'Walzen drehen …' : phone ? 'Drehen' : 'Drehen (oder Hebel ziehen)'}
           </Button>
-          <p className="text-center text-xs text-faint">Tipp: Leertaste startet den Dreh.</p>
-        </div>
+          <p className="text-center text-xs text-faint max-md:hidden">Tipp: Leertaste startet den Dreh.</p>
+        </ActionDock>
 
         <div className="panel rounded-2xl p-5">
           <div className="mb-3 text-xs uppercase tracking-[0.18em] text-muted">Gewinnlinien</div>

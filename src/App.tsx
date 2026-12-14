@@ -1,4 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
+import { Pause } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LevelSummaryOverlay } from './components/LevelSummaryOverlay';
 import { Navbar } from './components/Navbar';
@@ -206,6 +207,22 @@ export default function App() {
             </motion.main>
           </AnimatePresence>
         </div>
+
+        <AnimatePresence>
+          {!inCoop && solo.awayNotice && (
+            <motion.div
+              initial={{ opacity: 0, y: -12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              className="pointer-events-none fixed inset-x-0 top-20 z-[60] flex justify-center px-4"
+              role="status"
+            >
+              <span className="flex items-center gap-2 rounded-2xl border border-gold/40 bg-ink/95 px-4 py-2.5 text-sm font-semibold text-gold-bright shadow-[0_14px_40px_rgb(0_0_0/0.7)]">
+                <Pause size={15} /> Pausiert, während du weg warst
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Solo result */}
         {!inCoop && (

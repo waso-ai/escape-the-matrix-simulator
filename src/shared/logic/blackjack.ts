@@ -1,4 +1,4 @@
-import { shuffle } from '../../systems/rng.ts';
+import { cryptoRng, shuffle, type Rng } from '../rng.ts';
 
 export type Suit = '♠' | '♥' | '♦' | '♣';
 export type Rank = 'A' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | 'J' | 'Q' | 'K';
@@ -17,11 +17,11 @@ export const DECKS = 6;
 export const RESHUFFLE_AT = Math.floor(DECKS * 52 * 0.25);
 
 let serial = 0;
-export function createShoe(decks = DECKS): Card[] {
+export function createShoe(decks = DECKS, rng: Rng = cryptoRng): Card[] {
   const cards: Card[] = [];
   for (let d = 0; d < decks; d++)
     for (const suit of SUITS) for (const rank of RANKS) cards.push({ id: `c${serial++}`, rank, suit });
-  return shuffle(cards);
+  return shuffle(cards, rng);
 }
 
 export function cardValue(rank: Rank): number {

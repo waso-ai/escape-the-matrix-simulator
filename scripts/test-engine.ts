@@ -8,7 +8,11 @@ import { computeEffects, purchaseInfo, applyPurchase, consumeStock } from '../sr
 import { activeSoloQuests, applyQuestEvent, SOLO_QUESTS, COOP_QUESTS, type QuestStates } from '../src/shared/quests.ts';
 import { getLevel } from '../src/shared/levels.ts';
 import { isUnlocked, GAME_META } from '../src/shared/games.ts';
-import { REEL_STRIPS, SYMBOLS, anticipation, evaluateGrid, generateStrip, gridFromStops, reelPath, reelWindow, spinStops, validStrip } from '../src/games/slots/slotsLogic.ts';
+import { REEL_STRIPS, SYMBOLS, anticipation, evaluateGrid, generateStrip, gridFromStops, reelPath, reelWindow, spinStops, validStrip } from '../src/shared/logic/slots.ts';
+import { seededRng } from '../src/shared/rng.ts';
+import { abandonRound, actRound, autoResolve, autoResolveAt, parseInput, startRound, viewRound, type RoundInput } from '../src/shared/rounds.ts';
+import { RunRuntime } from '../src/shared/runtime.ts';
+import { multiplierAt } from '../src/shared/logic/crash.ts';
 import { SPAWN, TABLES, findPath, frontSpot, isFree, moveWithCollision, nearbyTable } from '../src/world/layout.ts';
 
 let passed = 0;
@@ -280,6 +284,135 @@ test('New games: Glücksrad and Crash payouts are capped correctly', () => {
   assert.equal(settleBet(run, 'w1', 99999, noFx).returned, 2400);
   run = ok(placeBet(run, 'c1', 100, 'crash', 'p'));
   assert.equal(settleBet(run, 'c1', 10_000_000, noFx).returned, 100_000);
+});
+
+// ---------------------------------------------------------------- round engine (solo, co-op, daily)
+const INPUTS: RoundInput[] = [
+  { game: 'coinflip', pick: 'heads' },
+  { game: 'slots' },
+  { game: 'roulette', bets: { red: 60, 'n:7': 40 } },
+  { game: 'wheel', bets: { 1: 50, 23: 50 } },
+  { game: 'dice', mode: 'under', target: 50 },
+  { game: 'plinko' },
+  { game: 'blackjack' },
+  { game: 'hilo' },
+  { game: 'mines', count: 3 },
+  { game: 'crash', auto: 2, fast: false },
+];
+
+test('Runden: gleicher Seed → gleiche Ergebnisse, alle Spiele liefern gültige Auszahlungen', () => {
+  for (const input of INPUTS) {
+    const run = () => {
+      const rng = seededRng(`test-${input.game}`);
+      return Array.from({ length: 50 }, () => {
+        const s = startRound(input, 100, rng, 0);
+        return s.returned + JSON.stringify(s.data).replace(/"id":("c\d+"|\d+)/g, '');
+      });
+    };
+    assert.deepEqual(run(), run(), input.game);
+    const again = seededRng('x');
+    for (let i = 0; i < 200; i++) assert.ok(Number.isInteger(startRound(input, 100, again, 0).returned));
+  }
+});
+
+test('Runden: ungültige Eingaben werden abgelehnt', () => {
+  const bad: [unknown, number][] = [
+    [null, 10],
+    [{ game: 'poker' }, 10],
+    [{ game: '__proto__' }, 10],
+    [{ game: 'coinflip', pick: 'edge' }, 10],
+    [{ game: 'slots' }, 12],
+    [{ game: 'roulette', bets: { red: 10 } }, 20],
+    [{ game: 'roulette', bets: { 'n:37': 10 } }, 10],
+    [{ game: 'roulette', bets: { red: 20, black: -10 } }, 10],
+    [{ game: 'wheel', bets: { 2: 10 } }, 10],
+    [{ game: 'dice', mode: 'under', target: 99 }, 10],
+    [{ game: 'mines', count: 25 }, 10],
+    [{ game: 'coinflip', pick: 'heads' }, Number.NaN],
+  ];
+  for (const [input, wager] of bad) assert.equal(typeof parseInput(input, wager), 'string', JSON.stringify(input));
+  for (const input of INPUTS) assert.equal(typeof parseInput(input, 100), 'object', input.game);
+});
+
+test('Runden: verdeckte Informationen stehen nie in der Ansicht', () => {
+  const rng = seededRng('secret');
+  for (let i = 0; i < 100; i++) {
+    const bj = viewRound('t', startRound({ game: 'blackjack' }, 10, rng, 0));
+    if (!bj.done && bj.data.game === 'blackjack') assert.equal(bj.data.dealer.length, 1);
+    const m = viewRound('t', startRound({ game: 'mines', count: 5 }, 10, rng, 0));
+    assert.ok(m.data.game === 'mines' && m.data.mines === null);
+    const c = viewRound('t', startRound({ game: 'crash', auto: null, fast: false }, 10, rng, 0));
+    assert.ok(c.data.game === 'crash' && c.data.crashPoint === null);
+  }
+});
+
+test('Runden: Blackjack läuft nach den Regeln (Dealer zieht bis 16, Auszahlung passt)', () => {
+  const rng = seededRng('bj');
+  const seen = new Set<string>();
+  for (let i = 0; i < 3000; i++) {
+    let s = startRound({ game: 'blackjack' }, 100, rng, 0);
+    let first = true;
+    while (!s.done) {
+      const r = actRound(s, { a: first && i % 5 === 0 ? 'double' : i % 2 ? 'hit' : 'stand' }, rng, 0);
+      assert.ok(r.ok);
+      s = r.state;
+      first = false;
+    }
+    assert.ok(s.data.game === 'blackjack' && s.data.outcome);
+    const factor = { blackjack: 2.5, win: 2, push: 1, lose: 0, bust: 0, dealerBlackjack: 0 }[s.data.outcome];
+    assert.equal(s.returned, s.wager * factor);
+    seen.add(s.data.outcome);
+  }
+  assert.equal(seen.size, 6, 'every outcome occurs');
+});
+
+test('Runden: Crash zahlt nie einen Multiplikator, der noch nicht erreicht war', () => {
+  const rng = seededRng('crash');
+  for (let i = 0; i < 500; i++) {
+    const s = startRound({ game: 'crash', auto: null, fast: false }, 100, rng, 0);
+    const r = actRound(s, { a: 'cashout', at: 900 }, rng, 3000);
+    assert.ok(r.ok && r.state.data.game === 'crash');
+    const at = r.state.data.cashedAt;
+    if (at !== null) assert.ok(at <= multiplierAt(3, r.state.data.growth) && at < r.state.data.crashPoint!);
+    else assert.equal(r.state.returned, 0);
+  }
+  const s = startRound({ game: 'crash', auto: 1.5, fast: false }, 100, rng, 1000);
+  assert.ok(autoResolveAt(s)! >= 1000);
+  const end = autoResolve(s);
+  assert.ok(end.done && (end.returned === 0 || end.returned === 150));
+});
+
+test('Laufzeit: Einsatz weg beim Start, Gutschrift genau einmal, verlassene Runden werden beendet', () => {
+  const rt = new RunRuntime(startRun(createRun(5, noFx, () => 0)), noFx);
+  const start = rt.run.balance;
+  const p = rt.play('a', 'p', 1000, { game: 'coinflip', pick: 'heads' }, 5, 0);
+  assert.ok(p.ok && p.view.done);
+  assert.equal(rt.run.balance, start - 1000);
+  assert.equal(rt.finish('a', 'fremd'), null);
+  assert.ok(rt.finish('a', 'p')?.ok);
+  assert.equal(rt.finish('a', 'p'), null);
+  assert.equal(rt.run.balance, start - 1000 + p.view.returned);
+
+  const m = rt.play('m', 'p', 100, { game: 'mines', count: 3 }, 5, 0);
+  assert.ok(m.ok && !m.view.done);
+  assert.equal(rt.finish('m', 'p'), null, 'undecided rounds cannot be credited');
+  assert.equal(rt.play('m2', 'p', 100, { game: 'mines', count: 3 }, 5, 0).ok, false, 'one mines round at a time');
+  const before = rt.run.balance;
+  const outs = rt.closeOpen('p', 0);
+  assert.equal(outs.length, 1);
+  assert.equal(rt.run.balance, before + 100, 'nothing revealed → stake back');
+  assert.equal(Object.keys(rt.run.open).length, 0);
+  assert.equal(rt.play('l', 'p', 100, { game: 'mines', count: 3 }, 2, 0).ok, false, 'locked game');
+});
+
+test('Runden: Aufgeben mitten in Higher or Lower zahlt den erreichten Stand', () => {
+  const rng = seededRng('abandon');
+  const s = startRound({ game: 'hilo' }, 100, rng, 0);
+  assert.equal(abandonRound(s, rng, 0).returned, 0);
+  assert.ok(s.data.game === 'hilo');
+  const r = actRound(s, { a: s.data.card.rank <= 7 ? 'higher' : 'lower' }, rng, 0);
+  assert.ok(r.ok);
+  if (!r.state.done && r.state.data.game === 'hilo') assert.equal(abandonRound(r.state, rng, 0).returned, Math.floor(100 * r.state.data.mult + 1e-9));
 });
 
 console.log(`\n${passed} Tests bestanden`);

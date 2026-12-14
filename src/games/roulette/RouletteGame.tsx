@@ -1,11 +1,13 @@
 import { motion } from 'framer-motion';
 import { Eraser, Repeat, Undo2 } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { Button } from '../../components/Button';
 import { Chip } from '../../components/Chip';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
 import { formatCoins } from '../../systems/EconomySystem';
+import { useIsPhone } from '../../hooks/useMedia';
 import { sfx } from '../../systems/SoundSystem';
 import { RouletteBoard } from './RouletteBoard';
 import { RouletteWheel } from './RouletteWheel';
@@ -14,11 +16,10 @@ import {
   colorOf,
   describeBet,
   settleRoulette,
-  spinRoulette,
   totalStake,
   type BetKey,
   type BetMap,
-} from './rouletteLogic';
+} from '../../shared/logic/roulette';
 
 const SEG = 360 / WHEEL_ORDER.length;
 const CHIP_FACTORS = [1, 5, 10, 25, 100, 500];
@@ -29,6 +30,7 @@ export default function RouletteGame() {
   const level = { minBet };
   const busy = useRef(false);
   const speed = useSpeed();
+  const phone = useIsPhone();
   const chips = CHIP_FACTORS.map((f) => f * minBet);
 
   const [chip, setChip] = useState(chips[0]);
@@ -105,11 +107,11 @@ export default function RouletteGame() {
     if (stake < level.minBet) return flash(`Mindesteinsatz: ${formatCoins(level.minBet)} Coins`);
     const tableBets = bets;
     busy.current = true;
-    const tx = await session.beginRound('roulette', stake);
+    const round = await session.play({ game: 'roulette', bets: tableBets }, stake);
     busy.current = false;
-    if (!tx) return flash('Einsatz nicht möglich');
-
-    const n = spinRoulette();
+    if (round?.data.game !== 'roulette') return flash('Einsatz nicht möglich');
+    const { tx, returned } = round;
+    const n = round.data.number;
     const idx = WHEEL_ORDER.indexOf(n as (typeof WHEEL_ORDER)[number]);
     const targetMod = (((-idx * SEG) % 360) + 360) % 360;
     const currentMod = ((wheelRot % 360) + 360) % 360;
@@ -120,15 +122,16 @@ export default function RouletteGame() {
     setBanner(null);
     setResultNum(null);
     setWinningKeys([]);
+    if (phone) window.scrollTo({ top: 0, behavior: 'smooth' }); // the wheel is above the board
     sfx.spin();
 
     setTimeout(() => {
-      const { returned, winningKeys: wins } = settleRoulette(tableBets, n);
-      session.settleRound(tx, returned);
+      const { winningKeys: wins } = settleRoulette(tableBets, n);
+      session.finish(tx);
       setSpinning(false);
       setResultNum(n);
       setWinningKeys(wins);
-      setHistory((h) => [n, ...h].slice(0, 14));
+      setHistory((h) => [n, ...h].slice(0, phone ? 9 : 14));
       setLastBets(tableBets);
       setBets({});
       setPlaced([]);
@@ -142,15 +145,15 @@ export default function RouletteGame() {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[290px_minmax(0,1fr)] lg:items-start xl:grid-cols-[400px_minmax(0,1fr)]">
+    <div className="grid gap-6 max-md:gap-3 lg:grid-cols-[290px_minmax(0,1fr)] lg:items-start xl:grid-cols-[400px_minmax(0,1fr)]">
       {/* Wheel column */}
-      <div className="flex flex-col items-center gap-4">
+      <div className="flex flex-col items-center gap-4 max-md:gap-2">
         <RouletteWheel wheelRotation={wheelRot} ballRotation={ballRot} spinning={spinning} duration={duration} result={resultNum} />
         <ResultBanner result={banner} />
         <div className="w-full">
-          <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted">Letzte Zahlen</div>
-          <div className="flex min-h-9 flex-wrap gap-1.5">
-            {history.length === 0 && <span className="text-sm text-faint">Noch keine Drehung</span>}
+          <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted max-md:hidden">Letzte Zahlen</div>
+          <div className="flex min-h-9 max-md:min-h-0 max-md:justify-center flex-wrap gap-1.5">
+            {history.length === 0 && <span className="text-sm text-faint max-md:hidden">Noch keine Drehung</span>}
             {history.map((n, i) => (
               <motion.span
                 key={`${history.length - i}`}
@@ -178,11 +181,11 @@ export default function RouletteGame() {
           onRemove={remove}
         />
 
-        <div className="panel flex flex-col gap-4 rounded-2xl p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted">Chip wählen</div>
-              <div className="flex flex-wrap gap-1.5">
+        <ActionDock>
+          <div className="flex items-center justify-between gap-3 md:flex-wrap">
+            <div className="max-md:flex-1">
+              <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted max-md:hidden">Chip wählen</div>
+              <div className="flex flex-wrap gap-1.5 max-md:flex-nowrap max-md:justify-between max-md:gap-0">
                 {chips.map((c, i) => (
                   <motion.button
                     key={c}
@@ -201,33 +204,31 @@ export default function RouletteGame() {
                 ))}
               </div>
             </div>
-            <div className="text-right">
+            <div className="text-right max-md:hidden">
               <div className="text-xs uppercase tracking-[0.18em] text-muted">Einsatz gesamt</div>
               <div className="font-mono text-2xl font-bold text-gold-bright tabular">{formatCoins(stake)}</div>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={undo} disabled={spinning || placed.length === 0}>
-              <Undo2 size={15} /> Rückgängig
+          <div className="flex flex-wrap gap-2 max-md:flex-nowrap max-md:*:h-11 max-md:*:flex-1">
+            <Button size="sm" onClick={undo} disabled={spinning || placed.length === 0} aria-label="Rückgängig">
+              <Undo2 size={15} /> <span className="max-md:hidden">Rückgängig</span>
             </Button>
-            <Button size="sm" onClick={clear} disabled={spinning || stake === 0}>
-              <Eraser size={15} /> Leeren
+            <Button size="sm" onClick={clear} disabled={spinning || stake === 0} aria-label="Leeren">
+              <Eraser size={15} /> <span className="max-md:hidden">Leeren</span>
             </Button>
-            <Button size="sm" onClick={() => rebet(1)} disabled={spinning || (stake === 0 && totalStake(lastBets) === 0)}>
-              <Repeat size={15} /> Wiederholen
+            <Button size="sm" onClick={() => rebet(1)} disabled={spinning || (stake === 0 && totalStake(lastBets) === 0)} aria-label="Wiederholen">
+              <Repeat size={15} /> <span className="max-md:hidden">Wiederholen</span>
             </Button>
             <Button size="sm" onClick={() => rebet(2)} disabled={spinning || (stake === 0 && totalStake(lastBets) === 0)}>
               ×2
             </Button>
           </div>
 
-          <div className="flex items-center gap-3">
-            <Button variant="gold" size="lg" className="flex-1" onClick={() => void spin()} disabled={!running || spinning || stake === 0} silent>
-              {spinning ? 'Rad dreht sich …' : 'Drehen'}
-            </Button>
-          </div>
-          <div className="min-h-5 text-center text-sm">
+          <Button variant="gold" size="lg" onClick={() => void spin()} disabled={!running || spinning || stake === 0} silent>
+            {spinning ? 'Rad dreht sich …' : phone && stake > 0 ? `Drehen · ${formatCoins(stake)}` : 'Drehen'}
+          </Button>
+          <div className={`min-h-5 text-center text-sm max-md:min-h-0 max-md:text-xs ${notice ? '' : 'max-md:hidden'}`}>
             {notice ? (
               <span className="text-lose">{notice}</span>
             ) : (
@@ -237,7 +238,7 @@ export default function RouletteGame() {
               </span>
             )}
           </div>
-        </div>
+        </ActionDock>
 
         <details className="panel rounded-2xl p-4 text-sm text-muted">
           <summary className="cursor-pointer font-semibold text-text">Auszahlungen</summary>

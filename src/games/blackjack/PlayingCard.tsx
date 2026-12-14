@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { isRed, type Card } from './blackjackLogic';
+import { isRed, type Card } from '../../shared/logic/blackjack';
 
 interface Props {
   card: Card;

@@ -1,13 +1,15 @@
 import { animate, motion, useMotionValue } from 'framer-motion';
 import { Eraser, Repeat } from 'lucide-react';
 import { memo, useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { Button } from '../../components/Button';
 import { Chip } from '../../components/Chip';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
 import { formatCoins } from '../../systems/EconomySystem';
+import { useIsPhone } from '../../hooks/useMedia';
 import { sfx } from '../../systems/SoundSystem';
-import { WHEEL_COLORS, WHEEL_SEGMENTS, WHEEL_VALUES, spinWheel, wheelPayout, type WheelBets, type WheelValue } from './wheelLogic';
+import { WHEEL_COLORS, WHEEL_SEGMENTS, WHEEL_VALUES, type WheelBets, type WheelValue } from '../../shared/logic/wheel';
 
 const N = WHEEL_SEGMENTS.length;
 const SEG = 360 / N;
@@ -66,6 +68,7 @@ const WheelFace = memo(function WheelFace() {
 export default function WheelGame() {
   const { session, balance, minBet, running } = useCasino();
   const speed = useSpeed();
+  const phone = useIsPhone();
   const chips = CHIP_FACTORS.map((f) => f * minBet);
   const [chip, setChip] = useState(chips[0]);
   const [bets, setBets] = useState<WheelBets>({});
@@ -108,10 +111,11 @@ export default function WheelGame() {
     }
     const table = bets;
     busy.current = true;
-    const tx = await session.beginRound('wheel', stake);
+    const round = await session.play({ game: 'wheel', bets: table }, stake);
     busy.current = false;
-    if (!tx) return;
-    const seg = spinWheel();
+    if (round?.data.game !== 'wheel') return;
+    const { tx, returned } = round;
+    const seg = round.data.segment;
     const dir = flick?.dir ?? 1;
     const turns = flick ? Math.max(3, Math.min(10, Math.round(flick.speed / 220))) : 5;
     const duration = (flick ? Math.max(3, Math.min(6.5, 2.4 + flick.speed / 700)) : 4.2) * speed;
@@ -125,8 +129,7 @@ export default function WheelGame() {
     setResult(null);
     sfx.spin();
     window.setTimeout(() => {
-      const returned = wheelPayout(table, seg);
-      session.settleRound(tx, returned);
+      session.finish(tx);
       const v = WHEEL_SEGMENTS[seg];
       setSpinning(false);
       setResult(v);
@@ -192,9 +195,9 @@ export default function WheelGame() {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)] lg:items-start">
-      <div className="flex flex-col items-center gap-4">
-        <div className="relative aspect-square w-full max-w-[400px] rounded-full shadow-[0_30px_80px_-20px_rgb(0_0_0/0.9),0_0_70px_-10px_rgb(233_196_106/0.25)]">
+    <div className="grid gap-6 max-md:gap-3 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)] lg:items-start">
+      <div className="flex flex-col items-center gap-4 max-md:gap-2">
+        <div className="relative aspect-square w-full max-w-[400px] max-md:max-w-[225px] rounded-full shadow-[0_30px_80px_-20px_rgb(0_0_0/0.9),0_0_70px_-10px_rgb(233_196_106/0.25)]">
           <motion.div
             ref={wheelRef}
             className={`absolute inset-0 touch-none rounded-full ${spinning ? 'cursor-default' : grabbing ? 'cursor-grabbing' : 'cursor-grab'}`}
@@ -222,7 +225,7 @@ export default function WheelGame() {
             </motion.div>
           </div>
         </div>
-        <p className="text-center text-xs text-faint">
+        <p className="text-center text-xs text-faint max-md:hidden">
           {spinning ? 'Das Rad dreht sich …' : 'Greif das Rad mit Maus oder Finger und schubs es kräftig an – oder nutze den Knopf.'}
         </p>
         {notice && <div className="rounded-xl border border-gold/40 bg-gold/10 px-3 py-1.5 text-sm text-gold-bright">{notice}</div>}
@@ -237,7 +240,7 @@ export default function WheelGame() {
       </div>
 
       <div className="flex flex-col gap-4">
-        <div className="grid grid-cols-5 gap-2">
+        <div className="grid grid-cols-5 gap-2 max-md:gap-1.5">
           {WHEEL_VALUES.map((v) => {
             const count = WHEEL_SEGMENTS.filter((s) => s === v).length;
             const amount = bets[v] ?? 0;
@@ -252,12 +255,12 @@ export default function WheelGame() {
                   if (!spinning) setBets((b) => ({ ...b, [v]: 0 }));
                 }}
                 disabled={spinning}
-                className={`relative flex flex-col items-center gap-1 rounded-2xl border-2 p-3 pb-4 transition ${result === v && !spinning ? 'ring-2 ring-gold-bright' : ''}`}
+                className={`relative flex flex-col items-center gap-1 rounded-2xl border-2 p-3 pb-4 max-md:px-0.5 max-md:pt-2 transition ${result === v && !spinning ? 'ring-2 ring-gold-bright' : ''}`}
                 style={{ borderColor: WHEEL_COLORS[v], background: `${WHEEL_COLORS[v]}22` }}
               >
                 <span className="font-display text-3xl font-black">{v}</span>
-                <span className="font-mono text-xs text-muted">zahlt {v}:1</span>
-                <span className="text-[11px] text-faint">{count}/50 Felder</span>
+                <span className="font-mono text-xs text-muted max-md:text-[11px]">{phone ? `${v}:1` : `zahlt ${v}:1`}</span>
+                <span className="text-[11px] text-faint">{count}/50{phone ? '' : ' Felder'}</span>
                 {amount > 0 && (
                   <motion.span
                     initial={{ scale: 0 }}
@@ -272,11 +275,11 @@ export default function WheelGame() {
           })}
         </div>
 
-        <div className="panel mt-2 flex flex-col gap-4 rounded-2xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted">Chip wählen</div>
-              <div className="flex flex-wrap gap-1.5">
+        <ActionDock>
+          <div className="flex items-center justify-between gap-3">
+            <div className="max-md:flex-1">
+              <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted max-md:hidden">Chip wählen</div>
+              <div className="flex flex-wrap gap-1.5 max-md:flex-nowrap max-md:justify-between">
                 {chips.map((c, i) => (
                   <motion.button
                     key={c}
@@ -290,17 +293,17 @@ export default function WheelGame() {
                     className={`rounded-full transition disabled:opacity-30 ${activeChip === c ? 'ring-2 ring-gold-bright ring-offset-2 ring-offset-surface' : ''}`}
                     aria-label={`Chip ${c}`}
                   >
-                    <Chip value={c} tier={i} size={42} />
+                    <Chip value={c} tier={i} size={44} />
                   </motion.button>
                 ))}
               </div>
             </div>
-            <div className="text-right">
+            <div className="text-right max-md:hidden">
               <div className="text-xs uppercase tracking-[0.18em] text-muted">Einsatz gesamt</div>
               <div className="font-mono text-2xl font-bold text-gold-bright">{formatCoins(stake)}</div>
             </div>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 max-md:*:h-11 max-md:*:flex-1">
             <Button size="sm" onClick={() => setBets({})} disabled={spinning || stake === 0}>
               <Eraser size={15} /> Leeren
             </Button>
@@ -309,10 +312,10 @@ export default function WheelGame() {
             </Button>
           </div>
           <Button variant="gold" size="lg" onClick={() => void spin()} disabled={!running || spinning || stake < minBet} silent>
-            {spinning ? 'Rad dreht sich …' : 'Rad drehen'}
+            {spinning ? 'Rad dreht sich …' : phone && stake > 0 ? `Rad drehen · ${formatCoins(stake)}` : 'Rad drehen'}
           </Button>
-          <p className="text-center text-xs text-faint">Klick setzt einen Chip, Rechtsklick leert das Feld. Jedes Feld hat 96 % Auszahlungsquote.</p>
-        </div>
+          <p className="text-center text-xs text-faint max-md:hidden">Klick setzt einen Chip, Rechtsklick leert das Feld. Jedes Feld hat 96 % Auszahlungsquote.</p>
+        </ActionDock>
       </div>
     </div>
   );

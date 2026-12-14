@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { GAMES, type GameDefinition } from '../data/games';
 import type { GameId } from '../shared/games';
 import { getLevel } from '../shared/levels';
+import { useIsPhone, useIsTouch } from '../hooks/useMedia';
 import { sfx } from '../systems/SoundSystem';
 import {
   AVATAR_R,
@@ -77,6 +78,8 @@ const MOVE_KEYS: Record<string, [number, number]> = {
 
 /** Top-down casino floor: walk to a table and press E (or click a table) to play. */
 export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerColor, others, onEnter, onMove }: Props) {
+  const phone = useIsPhone();
+  const touch = useIsTouch();
   const worldRef = useRef<HTMLDivElement>(null);
   const avatarRef = useRef<HTMLDivElement>(null);
   const pos = useRef(loadPos());
@@ -270,6 +273,7 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
     keys.current.clear();
   };
 
+  const avatarWidth = phone ? 22 : pct(AVATAR_R * 2, WORLD_W);
   const nearGame = near ? games[near.game] : null;
 
   return (
@@ -278,7 +282,8 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
         ref={worldRef}
         onPointerDown={clickFloor}
         className="casino-carpet relative w-full cursor-pointer select-none overflow-hidden rounded-[28px] border border-gold/25 shadow-[inset_0_0_120px_rgb(0_0_0/0.75),0_30px_80px_-30px_rgb(0_0_0/0.9)]"
-        style={{ aspectRatio: `${WORLD_W} / ${WORLD_H}` }}
+        /* Phones stretch the room in height: the rows get enough space for readable labels. */
+        style={{ aspectRatio: phone ? '4 / 5' : `${WORLD_W} / ${WORLD_H}` }}
         role="application"
         aria-label="Casino-Saal. Mit WASD oder Pfeiltasten laufen, mit E einen Tisch betreten, oder auf einen Tisch klicken."
       >
@@ -286,7 +291,7 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
         <div className="absolute inset-x-0 top-0 bg-[radial-gradient(ellipse_at_50%_0%,rgb(179_140_255/0.16),transparent_70%)]" style={{ height: pct(324, WORLD_H) }} />
         <div
           className="pointer-events-none absolute z-10 whitespace-nowrap rounded-full border border-[#b38cff]/40 bg-black/70 px-[0.8em] py-[0.15em] font-display text-[clamp(7px,0.85vw,12px)] font-bold tracking-[0.3em] text-[#d9c7ff]"
-          style={{ left: '50%', top: pct(324, WORLD_H), transform: 'translate(-50%,-50%)' }}
+          style={{ left: '50%', top: pct(phone ? 40 : 324, WORLD_H), transform: 'translate(-50%,-50%)' }}
         >
           VIP-LOUNGE
         </div>
@@ -317,7 +322,7 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
           <div
             key={i}
             className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle_at_40%_35%,#3fd4a0,#0d5a3a_60%,#06301f)] shadow-[0_6px_14px_rgb(0_0_0/0.6)]"
-            style={{ left: pct(p.x, WORLD_W), top: pct(p.y, WORLD_H), width: pct(PLANT_R * 2, WORLD_W), height: pct(PLANT_R * 2, WORLD_H) }}
+            style={{ left: pct(p.x, WORLD_W), top: pct(p.y, WORLD_H), width: phone ? 14 : pct(PLANT_R * 2, WORLD_W), aspectRatio: '1' }}
           />
         ))}
 
@@ -367,10 +372,17 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
                   <span className="absolute -top-[14%] left-1/2 -translate-x-1/2 rounded-full bg-gold px-2 text-[clamp(7px,0.75vw,11px)] font-extrabold uppercase text-ink">Neu</span>
                 )}
               </motion.div>
-              <div className="pointer-events-none absolute left-1/2 top-full mt-[3%] -translate-x-1/2 whitespace-nowrap rounded-full border border-gold/30 bg-black/70 px-[0.7em] py-[0.15em] text-[clamp(8px,0.9vw,13px)] font-bold text-gold-bright">
-                {g.name}
-                {isLocked && <span className="ml-1 font-normal text-muted">· Lvl {g.unlockLevel + 1}</span>}
-              </div>
+              {phone ? (
+                <div className="pointer-events-none absolute left-1/2 top-full mt-0.5 flex w-[76px] -translate-x-1/2 flex-col items-center text-center text-[11px] leading-[1.1] [text-shadow:0_1px_3px_#000,0_0_6px_#000]">
+                  <span className={`font-bold ${isLocked ? 'text-text/75' : 'text-gold-bright'}`}>{g.name}</span>
+                  {isLocked && <span className="text-muted">ab Lvl {g.unlockLevel + 1}</span>}
+                </div>
+              ) : (
+                <div className="pointer-events-none absolute left-1/2 top-full mt-[3%] -translate-x-1/2 whitespace-nowrap rounded-full border border-gold/30 bg-black/70 px-[0.7em] py-[0.15em] text-[clamp(8px,0.9vw,13px)] font-bold text-gold-bright">
+                  {g.name}
+                  {isLocked && <span className="ml-1 font-normal text-muted">· Lvl {g.unlockLevel + 1}</span>}
+                </div>
+              )}
             </div>
           );
         })}
@@ -382,7 +394,7 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
             <div
               key={o.id}
               className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 transition-[left,top] duration-150 ease-linear"
-              style={{ left: pct(at.x, WORLD_W), top: pct(at.y, WORLD_H), width: pct(AVATAR_R * 2, WORLD_W), aspectRatio: '1' }}
+              style={{ left: pct(at.x, WORLD_W), top: pct(at.y, WORLD_H), width: avatarWidth, aspectRatio: '1' }}
             >
               <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-white/80 font-display text-[clamp(9px,1.1vw,16px)] font-black text-ink shadow-[0_6px_12px_rgb(0_0_0/0.6)]" style={{ background: o.color }}>
                 {o.name.slice(0, 1).toUpperCase()}
@@ -399,7 +411,7 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
         <div
           ref={avatarRef}
           className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2"
-          style={{ width: pct(AVATAR_R * 2, WORLD_W), aspectRatio: '1', left: pct(pos.current.x, WORLD_W), top: pct(pos.current.y, WORLD_H) }}
+          style={{ width: avatarWidth, aspectRatio: '1', left: pct(pos.current.x, WORLD_W), top: pct(pos.current.y, WORLD_H) }}
         >
           <div className="absolute inset-[-30%] rounded-full bg-[radial-gradient(circle,rgb(233_196_106/0.35),transparent_65%)]" />
           <div className={`relative h-full w-full ${walking ? 'avatar-walk' : ''}`}>
@@ -425,8 +437,8 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
                   <Lock size={14} className="text-gold" /> {nearGame.name} · ab Level {nearGame.unlockLevel + 1}
                 </span>
               ) : (
-                <button onPointerDown={(e) => e.stopPropagation()} onClick={() => tryEnter(nearGame.id)} className="flex items-center gap-2 text-sm font-semibold text-text">
-                  <kbd className="rounded-md border border-gold/60 bg-gold/15 px-2 py-0.5 font-mono text-xs text-gold-bright">E</kbd>
+                <button onPointerDown={(e) => e.stopPropagation()} onClick={() => tryEnter(nearGame.id)} className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold text-text max-md:min-h-9">
+                  {!touch && <kbd className="rounded-md border border-gold/60 bg-gold/15 px-2 py-0.5 font-mono text-xs text-gold-bright">E</kbd>}
                   {nearGame.name} spielen
                 </button>
               )}
@@ -447,7 +459,13 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
         </AnimatePresence>
       </div>
       <p className="mt-2 text-center text-xs text-faint">
-        <kbd className="font-mono text-muted">WASD</kbd> / Pfeiltasten zum Laufen · <kbd className="font-mono text-muted">E</kbd> zum Spielen · oder einfach auf einen Tisch klicken
+        {touch ? (
+          'Tisch antippen zum Hinlaufen'
+        ) : (
+          <>
+            <kbd className="font-mono text-muted">WASD</kbd> / Pfeiltasten zum Laufen · <kbd className="font-mono text-muted">E</kbd> zum Spielen · oder einfach auf einen Tisch klicken
+          </>
+        )}
       </p>
     </div>
   );

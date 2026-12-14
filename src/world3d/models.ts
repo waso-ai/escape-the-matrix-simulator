@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PLINKO_ROWS } from '../games/plinko/plinkoLogic';
+import { PLINKO_ROWS } from '../shared/logic/plinko';
 import type { TablePlacement } from '../world/layout';
 import {
   blackjackFeltTexture,

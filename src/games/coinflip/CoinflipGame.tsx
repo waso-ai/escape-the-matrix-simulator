@@ -1,12 +1,13 @@
 import { motion } from 'framer-motion';
 import { useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { BetSelector, defaultBet } from '../../components/BetSelector';
 import { Button } from '../../components/Button';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
 import { formatCoins } from '../../systems/EconomySystem';
 import { sfx } from '../../systems/SoundSystem';
-import { COINFLIP_MULTIPLIER, coinflipPayout, flipCoin, type Side } from './coinflipLogic';
+import { COINFLIP_MULTIPLIER, type Side } from '../../shared/logic/coinflip';
 
 const LABEL: Record<Side, string> = { heads: 'Kopf', tails: 'Zahl' };
 
@@ -42,11 +43,11 @@ export default function CoinflipGame() {
   const flip = async () => {
     if (flipping || busy.current) return;
     busy.current = true;
-    const tx = await session.beginRound('coinflip', bet);
+    const round = await session.play({ game: 'coinflip', pick }, bet);
     busy.current = false;
-    if (!tx) return;
-    const stake = bet;
-    const result = flipCoin();
+    if (round?.data.game !== 'coinflip') return;
+    const { tx, returned, wager: stake } = round;
+    const { result } = round.data;
     // Land on the correct face: heads = multiple of 360, tails = +180.
     const base = Math.ceil(rotation / 360) * 360 + 360 * 6;
     setRotation(base + (result === 'tails' ? 180 : 0));
@@ -54,8 +55,7 @@ export default function CoinflipGame() {
     setBanner(null);
     sfx.spin();
     window.setTimeout(() => {
-      const returned = coinflipPayout(stake, pick, result);
-      session.settleRound(tx, returned);
+      session.finish(tx);
       setFlipping(false);
       setHistory((h) => [result, ...h].slice(0, 16));
       setBanner(makeResult(stake, returned, { detail: LABEL[result] }));
@@ -65,8 +65,8 @@ export default function CoinflipGame() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-      <div className="panel flex min-h-[460px] flex-col items-center justify-center gap-8 rounded-[28px] p-8">
-        <div className="relative h-52 w-52 [perspective:900px]">
+      <div className="panel flex min-h-[460px] flex-col items-center justify-center gap-8 rounded-[28px] p-8 max-md:min-h-0 max-md:gap-5 max-md:p-5">
+        <div className="relative h-52 w-52 max-md:h-40 max-md:w-40 [perspective:900px]">
           <motion.div
             className="relative h-full w-full [transform-style:preserve-3d]"
             animate={{ rotateY: rotation, y: flipping ? [0, -120, 0] : 0 }}
@@ -87,10 +87,10 @@ export default function CoinflipGame() {
         </div>
       </div>
 
-      <div className="panel flex flex-col gap-4 rounded-2xl p-5">
+      <ActionDock>
         <BetSelector value={bet} onChange={setBet} disabled={flipping} />
         <div>
-          <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted">Deine Seite</div>
+          <div className="mb-2 text-xs uppercase tracking-[0.18em] text-muted max-md:hidden">Deine Seite</div>
           <div className="grid grid-cols-2 gap-2">
             {(['heads', 'tails'] as Side[]).map((s) => (
               <Button
@@ -105,15 +105,15 @@ export default function CoinflipGame() {
             ))}
           </div>
         </div>
-        <div className="flex justify-between text-sm text-muted">
+        <div className="flex justify-between text-sm text-muted max-md:hidden">
           <span>Gewinn bei Treffer</span>
           <span className="font-mono text-gold-bright">{formatCoins(Math.floor(bet * COINFLIP_MULTIPLIER))}</span>
         </div>
         <Button variant="gold" size="lg" onClick={() => void flip()} disabled={!running || flipping || bet > balance || bet < minBet} silent>
           {flipping ? 'Münze fliegt …' : 'Werfen'}
         </Button>
-        <p className="text-center text-xs text-faint">50 : 50 · Auszahlung ×1,96 · Hausvorteil 2 %</p>
-      </div>
+        <p className="text-center text-xs text-faint max-md:hidden">50 : 50 · Auszahlung ×1,96 · Hausvorteil 2 %</p>
+      </ActionDock>
     </div>
   );
 }

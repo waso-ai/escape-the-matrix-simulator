@@ -1,6 +1,7 @@
 import type { GameId } from '../shared/games';
 import type { LevelDefinition } from '../shared/levels';
 import type { QuestDef } from '../shared/quests';
+import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
 import type { RunState } from '../shared/run';
 
 export interface FeedItem {
@@ -60,10 +61,14 @@ export interface CasinoSession {
   getView(): CasinoView;
   /** Live remaining time in ms (polled by the timer display). */
   getTimeLeft(): number;
-  /** Debit the stake. Resolves to a transaction id, or null if the bet was rejected. */
-  beginRound(game: GameId, wager: number): Promise<string | null>;
-  raiseRound(tx: string, amount: number): Promise<boolean>;
-  settleRound(tx: string, returned: number): void;
+  /** Start a round: debits the stake and decides it. Null if it was rejected. */
+  play(input: RoundInput, wager: number): Promise<RoundView | null>;
+  /** A decision in an open round (hit, reveal, cash out …). Null if it was rejected. */
+  act(tx: string, action: RoundAction): Promise<RoundView | null>;
+  /** The animation is over: credit the decided payout. */
+  finish(tx: string): void;
+  /** Called when a round ends by itself (Crash). */
+  onRound(tx: string, cb: (view: RoundView) => void): () => void;
   setCurrentGame(game: GameId | null): void;
 }
 

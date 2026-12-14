@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useCasino } from '../hooks/useCasino';
 import { clampBet, formatCompact } from '../systems/EconomySystem';
 import { sfx } from '../systems/SoundSystem';
+import { useIsPhone } from '../hooks/useMedia';
 import { CoinIcon } from './CoinIcon';
 
 interface Props {
@@ -14,6 +15,7 @@ interface Props {
 /** Stake picker: quick chips, ½ / ×2 / Max and a free numeric input. Always stays within legal limits. */
 export function BetSelector({ value, onChange, disabled, label = 'Einsatz' }: Props) {
   const { balance, minBet: min } = useCasino();
+  const phone = useIsPhone();
   const [text, setText] = useState(String(value));
 
   useEffect(() => setText(String(value)), [value]);
@@ -34,7 +36,7 @@ export function BetSelector({ value, onChange, disabled, label = 'Einsatz' }: Pr
 
   return (
     <div className="w-full">
-      <div className="mb-2 flex items-center justify-between text-xs uppercase tracking-[0.18em] text-muted">
+      <div className="mb-2 flex items-center justify-between text-xs uppercase tracking-[0.18em] text-muted max-md:hidden">
         <span>{label}</span>
         <span className="normal-case tracking-normal text-faint">min. {formatCompact(min)}</span>
       </div>
@@ -55,7 +57,7 @@ export function BetSelector({ value, onChange, disabled, label = 'Einsatz' }: Pr
             }}
             onBlur={() => onChange(clampBet(Number(text), balance, min))}
             className="h-11 w-full min-w-0 bg-transparent font-mono text-lg font-bold text-gold-bright outline-none disabled:opacity-50"
-            aria-label={label}
+            aria-label={phone ? ` (mindestens ${min})` : label}
           />
         </div>
         {(['½', '×2', 'Max'] as const).map((op) => (
@@ -63,13 +65,13 @@ export function BetSelector({ value, onChange, disabled, label = 'Einsatz' }: Pr
             key={op}
             disabled={disabled}
             onClick={() => set(op === '½' ? value / 2 : op === '×2' ? value * 2 : balance)}
-            className="h-11 min-w-11 rounded-xl border border-line bg-white/[0.04] px-3 text-sm font-bold text-muted transition hover:border-gold/40 hover:text-gold-bright disabled:opacity-40"
+            className="h-11 min-w-11 rounded-xl border border-line bg-white/[0.04] px-3 max-md:px-2 text-sm font-bold text-muted transition hover:border-gold/40 hover:text-gold-bright disabled:opacity-40"
           >
             {op}
           </button>
         ))}
       </div>
-      <div className="mt-2.5 flex flex-wrap gap-1.5">
+      <div className="mt-2.5 flex flex-wrap gap-1.5 max-md:hidden">
         {chips.map((c) => (
           <button
             key={c}

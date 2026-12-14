@@ -1,6 +1,7 @@
 import type { GameId } from '../shared/games';
 import { getLevel } from '../shared/levels';
-import { WS_PATH, type ClientMsg, type RoomSnapshot, type ServerMsg } from '../shared/protocol';
+import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
+import { PROTOCOL_VERSION, WS_PATH, type ClientMsg, type RoomSnapshot, type ServerMsg } from '../shared/protocol';
 import { createRun, timeLeftMs, type RunState } from '../shared/run';
 import { computeEffects } from '../shared/upgrades';
 import { newTxId, type CasinoSession, type CasinoView } from './types';
@@ -63,7 +64,9 @@ class RemoteSession implements CasinoSession {
   identity: Identity | null = readIdentity();
   private ws: WebSocket | null = null;
   private listeners = new Set<() => void>();
-  private pending = new Map<string, (ok: boolean) => void>();
+  private pending = new Map<string, (view: RoundView | null) => void>();
+  private roundListeners = new Map<string, (view: RoundView) => void>();
+  private endedRounds = new Map<string, RoundView>();
   private clockOffset = 0; // serverNow - Date.now()
   private receivedAt = 0;
   private view: CasinoView | null = null;
@@ -74,6 +77,10 @@ class RemoteSession implements CasinoSession {
 
   constructor() {
     if (this.identity) this.connect();
+    document.addEventListener('visibilitychange', () => {
+      // Phones cut the connection in the background: reconnect at once instead of waiting for the next retry.
+      if (document.visibilityState === 'visible' && this.wantOpen && !this.ws) this.connect();
+    });
   }
 
   subscribe = (l: () => void) => {
@@ -120,7 +127,7 @@ class RemoteSession implements CasinoSession {
       this.status = 'open';
       this.retry = 0;
       this.error = null;
-      if (this.identity) this.raw({ t: 'rejoin', ...this.identity });
+      if (this.identity) this.raw({ t: 'rejoin', ...this.identity, v: PROTOCOL_VERSION, fresh: !this.room });
       const q = this.queue;
       this.queue = [];
       q.forEach((m) => this.raw(m));
@@ -129,7 +136,7 @@ class RemoteSession implements CasinoSession {
     ws.onmessage = (ev) => this.onMessage(JSON.parse(String(ev.data)) as ServerMsg);
     ws.onclose = () => {
       this.ws = null;
-      this.pending.forEach((resolve) => resolve(false));
+      this.pending.forEach((resolve) => resolve(null));
       this.pending.clear();
       if (!this.wantOpen) {
         this.status = 'idle';
@@ -194,11 +201,17 @@ class RemoteSession implements CasinoSession {
       case 'ack': {
         const resolve = this.pending.get(msg.req);
         this.pending.delete(msg.req);
-        resolve?.(msg.ok);
+        resolve?.(msg.ok ? (msg.round ?? null) : null);
         if (!msg.ok && msg.reason) {
           this.error = msg.reason;
           this.emit();
         }
+        break;
+      }
+      case 'round': {
+        const cb = this.roundListeners.get(msg.round.tx);
+        if (cb) cb(msg.round);
+        else this.endedRounds.set(msg.round.tx, msg.round);
         break;
       }
       case 'error':
@@ -219,14 +232,14 @@ class RemoteSession implements CasinoSession {
     }
   }
 
-  private request(msg: Extract<ClientMsg, { req: string }>): Promise<boolean> {
+  private request(msg: Extract<ClientMsg, { req: string }>): Promise<RoundView | null> {
     return new Promise((resolve) => {
       this.pending.set(msg.req, resolve);
       this.send(msg);
       setTimeout(() => {
         if (this.pending.has(msg.req)) {
           this.pending.delete(msg.req);
-          resolve(false);
+          resolve(null);
         }
       }, 6000);
     });
@@ -237,14 +250,14 @@ class RemoteSession implements CasinoSession {
     saveName(name);
     this.forget();
     this.error = null;
-    this.send({ t: 'create', name });
+    this.send({ t: 'create', name, v: PROTOCOL_VERSION });
   }
 
   join(code: string, name: string) {
     saveName(name);
     this.forget();
     this.error = null;
-    this.send({ t: 'join', code: code.trim().toUpperCase(), name });
+    this.send({ t: 'join', code: code.trim().toUpperCase(), name, v: PROTOCOL_VERSION });
   }
 
   leave() {
@@ -312,19 +325,29 @@ class RemoteSession implements CasinoSession {
     return this.view;
   };
 
-  beginRound(game: GameId, wager: number): Promise<string | null> {
+  play(input: RoundInput, wager: number): Promise<RoundView | null> {
     const tx = newTxId('m');
-    return this.request({ t: 'bet', req: tx, tx, game, wager }).then((ok) => (ok ? tx : null));
+    return this.request({ t: 'play', req: tx, tx, wager, input });
   }
 
-  raiseRound(tx: string, amount: number): Promise<boolean> {
-    return this.request({ t: 'raise', req: newTxId('r'), tx, amount });
+  act(tx: string, action: RoundAction): Promise<RoundView | null> {
+    return this.request({ t: 'act', req: newTxId('a'), tx, action });
   }
 
-  settleRound(tx: string, returned: number) {
-    this.send({ t: 'settle', tx, returned });
+  onRound(tx: string, cb: (view: RoundView) => void) {
+    const ended = this.endedRounds.get(tx);
+    if (ended) {
+      this.endedRounds.delete(tx);
+      cb(ended);
+      return () => {};
+    }
+    this.roundListeners.set(tx, cb);
+    return () => void this.roundListeners.delete(tx);
   }
 
+  finish(tx: string) {
+    this.send({ t: 'finish', tx });
+  }
   setCurrentGame(game: GameId | null) {
     if (this.room) this.send({ t: 'game', game });
   }

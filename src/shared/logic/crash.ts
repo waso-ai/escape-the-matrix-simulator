@@ -1,4 +1,4 @@
-import { randomInt } from '../../systems/rng.ts';
+import { cryptoRng, type Rng } from '../rng.ts';
 
 /**
  * Crash: a multiplier climbs from ×1,00 until it crashes at a random point.
@@ -10,8 +10,8 @@ export const CRASH_MAX = 1000;
 /** Growth rate per second: m(t) = e^(k·t)  → ×2 after ≈ 3,9 s, ×10 after ≈ 12,8 s. */
 export const CRASH_GROWTH = 0.18;
 
-export function drawCrashPoint(): number {
-  const u = randomInt(1_000_000) / 1_000_000; // [0, 1)
+export function drawCrashPoint(rng: Rng = cryptoRng): number {
+  const u = rng.int(1_000_000) / 1_000_000; // [0, 1)
   const raw = CRASH_EDGE / (1 - u);
   if (raw < 1) return 1; // instant crash
   return Math.min(CRASH_MAX, Math.floor(raw * 100) / 100);

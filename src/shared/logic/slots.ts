@@ -1,4 +1,4 @@
-import { randomInt, weightedIndex } from '../../systems/rng.ts';
+import { cryptoRng, weightedIndex, type Rng } from '../rng.ts';
 
 export type SymbolId = 'cherry' | 'lemon' | 'bell' | 'clover' | 'gem' | 'seven' | 'crown';
 
@@ -137,8 +137,8 @@ export function gridFromStops(stops: number[]): Grid {
 }
 
 /** One uniformly random stop per reel. */
-export function spinStops(): number[] {
-  return Array.from({ length: REELS }, () => randomInt(STRIP_LENGTH));
+export function spinStops(rng: Rng = cryptoRng): number[] {
+  return Array.from({ length: REELS }, () => rng.int(STRIP_LENGTH));
 }
 
 /** Kept for callers that only need a grid. */

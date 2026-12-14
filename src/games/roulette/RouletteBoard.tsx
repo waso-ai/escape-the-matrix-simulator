@@ -1,7 +1,8 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import type { ReactNode } from 'react';
+import { useIsPhone } from '../../hooks/useMedia';
 import { formatCompact } from '../../systems/EconomySystem';
-import { colorOf, type BetKey, type BetMap } from './rouletteLogic';
+import { colorOf, type BetKey, type BetMap } from '../../shared/logic/roulette';
 
 interface Props {
   bets: BetMap;
@@ -15,6 +16,7 @@ interface Props {
 const ROWS = [3, 2, 1]; // top row shows 3,6,9… bottom row 1,4,7…
 
 export function RouletteBoard({ bets, disabled, winningKeys, result, onPlace, onRemove }: Props) {
+  const phone = useIsPhone();
   const cell = (key: BetKey, content: ReactNode, className: string, style?: React.CSSProperties) => {
     const amount = bets[key];
     const won = winningKeys.includes(key);
@@ -66,6 +68,30 @@ export function RouletteBoard({ bets, disabled, winningKeys, result, onPlace, on
       'h-12 text-text',
     );
   };
+
+  // Phones: numbers in six columns, so every field is big enough for a finger.
+  if (phone) {
+    const label = (t: string) => <span className="text-xs">{t}</span>;
+    const dot = (c: string, t: string) => (
+      <span className="flex items-center gap-1.5 text-xs">
+        <span className={`h-4 w-4 rotate-45 rounded-sm ring-1 ring-white/20 ${c}`} /> {t}
+      </span>
+    );
+    return (
+      <div className="felt grid grid-cols-6 rounded-2xl p-2 text-text">
+        {cell('n:0', <span className={`flex h-8 w-16 items-center justify-center rounded-full bg-[#11875a] ${result === 0 ? 'ring-2 ring-gold-bright' : ''}`}>0</span>, 'col-span-6 h-11 rounded-t-xl')}
+        {Array.from({ length: 36 }).map((_, i) => numberCell(i + 1))}
+        {[1, 2, 3].map((d) => cell(`dozen:${d}`, label(`${d}. Dutzend`), 'col-span-2 h-11 text-gold-bright'))}
+        {[1, 2, 3].map((c) => cell(`col:${c}`, label(`Kolonne ${c}`), 'col-span-2 h-11 text-gold'))}
+        {cell('red', dot('bg-roulette-red', 'Rot'), 'col-span-2 h-11')}
+        {cell('even', label('Gerade'), 'col-span-2 h-11')}
+        {cell('low', label('1–18'), 'col-span-2 h-11')}
+        {cell('black', dot('bg-roulette-black', 'Schwarz'), 'col-span-2 h-11 rounded-bl-xl')}
+        {cell('odd', label('Ungerade'), 'col-span-2 h-11')}
+        {cell('high', label('19–36'), 'col-span-2 h-11 rounded-br-xl')}
+      </div>
+    );
+  }
 
   return (
     <div className="felt overflow-x-auto rounded-2xl p-3 sm:p-4">

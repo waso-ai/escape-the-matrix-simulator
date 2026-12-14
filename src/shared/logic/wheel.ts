@@ -1,4 +1,4 @@
-import { randomInt } from '../../systems/rng.ts';
+import { cryptoRng, type Rng } from '../rng.ts';
 
 /**
  * Glücksrad with 50 equally likely segments. A bet on value v pays v : 1.
@@ -28,8 +28,8 @@ export const WHEEL_COLORS: Record<WheelValue, string> = {
   23: '#e9c46a',
 };
 
-export function spinWheel(): number {
-  return randomInt(WHEEL_SEGMENTS.length);
+export function spinWheel(rng: Rng = cryptoRng): number {
+  return rng.int(WHEEL_SEGMENTS.length);
 }
 
 export type WheelBets = Partial<Record<WheelValue, number>>;

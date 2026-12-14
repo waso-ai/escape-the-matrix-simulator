@@ -1,23 +1,16 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Hand, Layers, Plus, Square } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { BetSelector, defaultBet } from '../../components/BetSelector';
 import { Button } from '../../components/Button';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
 import { formatCoins } from '../../systems/EconomySystem';
 import { sfx } from '../../systems/SoundSystem';
-import {
-  RESHUFFLE_AT,
-  compareHands,
-  createShoe,
-  dealerShouldHit,
-  handValue,
-  isBlackjack,
-  payoutFor,
-  type Card,
-  type Outcome,
-} from './blackjackLogic';
+import { useLostRound } from '../../hooks/useLostRound';
+import { handValue, type Card, type Outcome } from '../../shared/logic/blackjack';
+import type { RoundData, RoundView } from '../../shared/rounds';
 import { PlayingCard } from './PlayingCard';
 
 type Phase = 'bet' | 'dealing' | 'player' | 'dealer' | 'done';
@@ -30,6 +23,10 @@ const TITLES: Record<Outcome, string> = {
   bust: 'Überkauft',
   dealerBlackjack: 'Dealer hat Blackjack',
 };
+
+/** The dealer's face-down card: its value is unknown to the browser until it is turned over. */
+const HOLE: Card = { id: 'hole', rank: 'A', suit: '♠' };
+type BjData = Extract<RoundData, { game: 'blackjack' }>;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -66,7 +63,6 @@ export default function BlackjackGame() {
   const [banner, setBanner] = useState<RoundResult | null>(null);
   const [stake, setStake] = useState(0);
 
-  const shoe = useRef<Card[]>(createShoe());
   const playerRef = useRef<Card[]>([]);
   const dealerRef = useRef<Card[]>([]);
   const stakeRef = useRef(0);
@@ -74,33 +70,38 @@ export default function BlackjackGame() {
 
   const pause = (ms: number) => sleep(ms * speed);
 
-  const draw = () => {
-    const c = shoe.current.pop();
-    if (!c) {
-      shoe.current = createShoe();
-      return shoe.current.pop()!;
-    }
-    return c;
-  };
-
-  const givePlayer = () => {
-    playerRef.current = [...playerRef.current, draw()];
-    setPlayer(playerRef.current);
-    sfx.card();
-  };
-  const giveDealer = () => {
-    dealerRef.current = [...dealerRef.current, draw()];
-    setDealer(dealerRef.current);
-    sfx.card();
-  };
-
-  const finish = (outcome: Outcome) => {
-    const s = stakeRef.current;
-    const returned = payoutFor(outcome, s);
-    if (txRef.current) session.settleRound(txRef.current, returned);
+  useLostRound(txRef, phase === 'player', () => {
     txRef.current = null;
-    const dTotal = handValue(dealerRef.current).total;
-    const res = makeResult(s, returned, {
+    busy.current = false;
+    setPhase('bet');
+  });
+
+  const showPlayer = (cards: Card[]) => {
+    playerRef.current = cards;
+    setPlayer(cards);
+    sfx.card();
+  };
+  const showDealer = (cards: Card[]) => {
+    dealerRef.current = cards;
+    setDealer(cards);
+    sfx.card();
+  };
+
+  /** Turn over the hole card, deal the dealer's draws one by one and credit the round. */
+  const reveal = async (round: RoundView, data: BjData) => {
+    setPhase('dealer');
+    setHoleHidden(false);
+    showDealer(data.dealer.slice(0, 2));
+    await pause(650);
+    for (let n = 3; n <= data.dealer.length; n++) {
+      showDealer(data.dealer.slice(0, n));
+      await pause(650);
+    }
+    const outcome = data.outcome ?? 'lose';
+    txRef.current = null;
+    session.finish(round.tx);
+    const dTotal = handValue(data.dealer).total;
+    const res = makeResult(round.wager, round.returned, {
       title: TITLES[outcome],
       detail: outcome === 'win' && dTotal > 21 ? 'Dealer überkauft' : undefined,
     });
@@ -108,35 +109,23 @@ export default function BlackjackGame() {
     setBanner(res);
     setPhase('done');
     busy.current = false;
-    if (returned > s) (outcome === 'blackjack' ? sfx.bigWin : sfx.win)();
-    else if (returned === s) sfx.push();
+    if (round.returned > round.wager) (outcome === 'blackjack' ? sfx.bigWin : sfx.win)();
+    else if (round.returned === round.wager) sfx.push();
     else sfx.lose();
-  };
-
-  const dealerPlay = async () => {
-    setPhase('dealer');
-    setHoleHidden(false);
-    sfx.card();
-    await pause(650);
-    while (dealerShouldHit(dealerRef.current)) {
-      giveDealer();
-      await pause(650);
-    }
-    finish(compareHands(playerRef.current, dealerRef.current));
   };
 
   const deal = async () => {
     if (busy.current || (phase !== 'bet' && phase !== 'done')) return;
     busy.current = true;
-    const tx = await session.beginRound('blackjack', bet);
-    if (!tx) {
+    const round = await session.play({ game: 'blackjack' }, bet);
+    if (round?.data.game !== 'blackjack') {
       busy.current = false;
       return;
     }
-    txRef.current = tx;
-    if (shoe.current.length < RESHUFFLE_AT) shoe.current = createShoe();
-    stakeRef.current = bet;
-    setStake(bet);
+    const { data } = round;
+    txRef.current = round.tx;
+    stakeRef.current = round.wager;
+    setStake(round.wager);
     playerRef.current = [];
     dealerRef.current = [];
     setPlayer([]);
@@ -146,72 +135,47 @@ export default function BlackjackGame() {
     setPhase('dealing');
 
     await pause(200);
-    givePlayer();
+    showPlayer(data.player.slice(0, 1));
     await pause(380);
-    giveDealer();
+    showDealer(data.dealer.slice(0, 1));
     await pause(380);
-    givePlayer();
+    showPlayer(data.player.slice(0, 2));
     await pause(380);
-    giveDealer();
+    showDealer([data.dealer[0], HOLE]);
     await pause(450);
 
-    const pBJ = isBlackjack(playerRef.current);
-    const dBJ = isBlackjack(dealerRef.current);
-    if (dBJ || pBJ) {
-      setHoleHidden(false);
-      sfx.card();
-      await pause(700);
-      finish(pBJ && dBJ ? 'push' : pBJ ? 'blackjack' : 'dealerBlackjack');
-      return;
-    }
+    if (round.done) return reveal(round, data);
     setPhase('player');
     busy.current = false;
   };
 
-  const hit = async () => {
-    if (phase !== 'player' || busy.current) return;
+  const decide = async (a: 'hit' | 'stand' | 'double') => {
+    if (phase !== 'player' || busy.current || !txRef.current) return;
     busy.current = true;
-    givePlayer();
-    await pause(420);
-    const total = handValue(playerRef.current).total;
-    if (total > 21) {
-      setHoleHidden(false);
-      await pause(500);
-      finish('bust');
-    } else if (total === 21) {
-      await dealerPlay();
-    } else {
-      busy.current = false;
-    }
-  };
-
-  const stand = async () => {
-    if (phase !== 'player' || busy.current) return;
-    busy.current = true;
-    await dealerPlay();
-  };
-
-  const canDouble = phase === 'player' && player.length === 2 && state.balance >= stake;
-
-  const doubleDown = async () => {
-    if (!canDouble || busy.current || !txRef.current) return;
-    busy.current = true;
-    if (!(await session.raiseRound(txRef.current, stakeRef.current))) {
+    const round = await session.act(txRef.current, { a });
+    if (round?.data.game !== 'blackjack') {
       busy.current = false;
       return;
     }
-    stakeRef.current *= 2;
-    setStake(stakeRef.current);
-    sfx.chip();
-    givePlayer();
-    await pause(500);
-    if (handValue(playerRef.current).total > 21) {
-      setHoleHidden(false);
-      await pause(500);
-      finish('bust');
-    } else {
-      await dealerPlay();
+    const { data } = round;
+    if (round.wager !== stakeRef.current) {
+      stakeRef.current = round.wager;
+      setStake(round.wager);
+      sfx.chip();
     }
+    if (data.player.length > playerRef.current.length) {
+      showPlayer(data.player);
+      await pause(450);
+    }
+    if (round.done) return reveal(round, data);
+    busy.current = false;
+  };
+
+  const hit = () => decide('hit');
+  const stand = () => decide('stand');
+  const canDouble = phase === 'player' && player.length === 2 && state.balance >= stake;
+  const doubleDown = async () => {
+    if (canDouble) await decide('double');
   };
 
   // Keyboard: H hit · S stand · D double · Enter deal
@@ -236,10 +200,10 @@ export default function BlackjackGame() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-      <div className="felt relative flex min-h-[520px] flex-col justify-between overflow-hidden rounded-[32px] p-5 sm:p-8">
+      <div className="felt relative flex min-h-[520px] flex-col justify-between overflow-hidden rounded-[32px] p-5 max-md:min-h-[400px] max-md:rounded-3xl max-md:p-3 sm:p-8">
         <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 text-center">
-          <div className="font-display text-xl font-bold tracking-[0.3em] text-gold/25 sm:text-2xl">BLACKJACK PAYS 3 TO 2</div>
-          <div className="mt-1 text-xs uppercase tracking-[0.35em] text-white/20">Dealer steht auf allen 17</div>
+          <div className="whitespace-nowrap font-display text-sm font-bold tracking-[0.2em] text-gold/25 sm:text-2xl sm:tracking-[0.3em]">BLACKJACK ZAHLT 3 ZU 2</div>
+          <div className="mt-1 text-xs uppercase tracking-[0.35em] max-sm:text-[10px] max-sm:tracking-[0.2em] text-white/20">Dealer steht auf allen 17</div>
         </div>
 
         {/* Dealer */}
@@ -247,10 +211,10 @@ export default function BlackjackGame() {
           <div className="flex items-center gap-2 text-xs uppercase tracking-[0.2em] text-white/60">
             Dealer <HandTotal cards={dealer} hidden={holeHidden} />
           </div>
-          <div className="flex min-h-[140px] items-center">
+          <div className="flex min-h-[124px] items-center sm:min-h-[140px]">
             <AnimatePresence>
               {dealer.map((c, i) => (
-                <PlayingCard key={c.id} card={c} index={i} faceDown={i === 1 && holeHidden} />
+                <PlayingCard key={i} card={c} index={i} faceDown={i === 1 && holeHidden} />
               ))}
             </AnimatePresence>
           </div>
@@ -262,7 +226,7 @@ export default function BlackjackGame() {
 
         {/* Player */}
         <div className="relative flex flex-col items-center gap-3">
-          <div className="flex min-h-[140px] items-center">
+          <div className="flex min-h-[124px] items-center sm:min-h-[140px]">
             <AnimatePresence>
               {player.map((c, i) => (
                 <PlayingCard key={c.id} card={c} index={i} />
@@ -281,7 +245,7 @@ export default function BlackjackGame() {
       </div>
 
       <div className="flex flex-col gap-4">
-        <div className="panel flex flex-col gap-4 rounded-2xl p-5">
+        <ActionDock>
           {betting ? (
             <>
               <BetSelector value={bet} onChange={setBet} disabled={!betting} />
@@ -291,7 +255,7 @@ export default function BlackjackGame() {
             </>
           ) : (
             <>
-              <div className="text-xs uppercase tracking-[0.18em] text-muted">Deine Entscheidung</div>
+              <div className="text-xs uppercase tracking-[0.18em] text-muted max-md:hidden">Deine Entscheidung</div>
               <div className="grid grid-cols-3 gap-2">
                 <Button variant="success" size="lg" className="flex-col !gap-0.5 !px-2" onClick={() => void hit()} disabled={phase !== 'player'}>
                   <Plus size={18} />
@@ -306,12 +270,12 @@ export default function BlackjackGame() {
                   <span className="text-xs">Double</span>
                 </Button>
               </div>
-              <p className="text-center text-xs text-faint">
+              <p className="text-center text-xs text-faint max-md:hidden">
                 {phase === 'dealer' ? 'Dealer zieht …' : phase === 'dealing' ? 'Karten werden gegeben …' : 'Tasten: H · S · D'}
               </p>
             </>
           )}
-        </div>
+        </ActionDock>
 
         <div className="panel rounded-2xl p-5 text-sm text-muted">
           <div className="mb-3 text-xs uppercase tracking-[0.18em]">Regeln</div>

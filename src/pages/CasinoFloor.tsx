@@ -3,6 +3,8 @@ import { Suspense, lazy, useState, useSyncExternalStore } from 'react';
 
 // three.js is large — load the 3D casino only when the floor is opened.
 const Casino3D = lazy(() => import('../world3d/Casino3D').then((m) => ({ default: m.Casino3D })));
+import { CasinoLoading, LoadGuard } from '../components/CasinoLoading';
+import { isTouchDevice } from '../hooks/useMedia';
 import { ActivityFeed } from '../components/ActivityFeed';
 import { LevelHud } from '../components/LevelHud';
 import { PlayersPanel } from '../components/PlayersPanel';
@@ -28,7 +30,9 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
   useSyncExternalStore(remoteSession.subscribePos, remoteSession.getPosVersion);
   const [mode, setModeState] = useState<'3d' | '2d'>(() => {
     try {
-      return localStorage.getItem(VIEW_KEY) === '2d' ? '2d' : '3d';
+      const stored = localStorage.getItem(VIEW_KEY);
+      if (stored === '2d' || stored === '3d') return stored;
+      return isTouchDevice() ? '2d' : '3d'; // the map is easier to use with a finger
     } catch {
       return '3d';
     }
@@ -65,46 +69,51 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
     <CasinoWorld {...worldProps} playerName={coop ? me?.name ?? 'Du' : savedPlayerName() || 'Du'} playerColor={PLAYER_COLORS[coop ? meIndex % 2 : 0]} />
   );
 
+  const viewToggle = (
+    <div className="flex rounded-xl border border-line bg-black/30 p-0.5 text-xs font-semibold">
+      {(['3d', '2d'] as const).map((m) => (
+        <button
+          key={m}
+          onClick={() => setMode(m)}
+          aria-pressed={mode === m}
+          className={`rounded-lg px-3 py-1.5 transition max-md:h-11 max-md:min-w-11 ${mode === m ? 'bg-gold/20 text-gold-bright' : 'text-muted hover:text-text'}`}
+        >
+          {m === '3d' ? '3D' : '2D'}
+          <span className="max-md:hidden">{m === '3d' ? ' · Ego-Perspektive' : ' · Karte'}</span>
+        </button>
+      ))}
+    </div>
+  );
+
   return (
-    <div className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6">
-      <div className="mb-5 flex items-center justify-between gap-3">
+    <div className="mx-auto max-w-7xl px-4 pb-16 pt-6 max-md:px-3 max-md:pt-3 sm:px-6">
+      <div className="mb-5 flex items-center justify-between gap-3 max-md:mb-2">
         <button
           onClick={onLeave}
-          className="group flex items-center gap-2 rounded-xl border border-line bg-white/[0.03] py-2 pl-2.5 pr-4 text-sm font-semibold text-muted transition hover:border-gold/40 hover:text-gold-bright"
+          className="group flex items-center gap-2 rounded-xl border border-line bg-white/[0.03] py-2 pl-2.5 pr-4 text-sm max-md:h-11 font-semibold text-muted transition hover:border-gold/40 hover:text-gold-bright"
         >
           {coop ? <LogOut size={17} /> : <ArrowLeft size={18} />}
           {coop ? 'Raum verlassen' : 'Hauptmenü'}
           {!coop && (
-            <span className="ml-1 flex items-center gap-1 text-xs font-normal text-faint">
+            <span className="ml-1 flex items-center gap-1 text-xs font-normal text-faint max-sm:hidden">
               <Pause size={12} /> pausiert die Zeit
             </span>
           )}
         </button>
+        <div className="md:hidden">{viewToggle}</div>
       </div>
       <LevelHud />
-      <div className="mt-6 grid gap-6 2xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="mt-6 grid gap-6 max-md:mt-2 2xl:grid-cols-[minmax(0,1fr)_300px]">
         <div>
-          <div className="mb-2 flex justify-end">
-            <div className="flex rounded-xl border border-line bg-black/30 p-0.5 text-xs font-semibold">
-              {(['3d', '2d'] as const).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => setMode(m)}
-                  className={`rounded-lg px-3 py-1.5 transition ${mode === m ? 'bg-gold/20 text-gold-bright' : 'text-muted hover:text-text'}`}
-                >
-                  {m === '3d' ? '3D · Ego-Perspektive' : '2D · Karte'}
-                </button>
-              ))}
-            </div>
+          <div className="mb-2 flex justify-end max-md:hidden">
+            {viewToggle}
           </div>
           {mode === '3d' ? (
-            <Suspense
-              fallback={
-                <div className="flex aspect-video w-full items-center justify-center rounded-[28px] border border-gold/25 bg-black text-sm text-muted">3D-Casino wird geladen …</div>
-              }
-            >
-              <Casino3D {...worldProps} fallback={world2d} />
-            </Suspense>
+            <LoadGuard fallback={world2d}>
+              <Suspense fallback={<CasinoLoading />}>
+                <Casino3D {...worldProps} fallback={world2d} />
+              </Suspense>
+            </LoadGuard>
           ) : (
             world2d
           )}

@@ -1,4 +1,4 @@
-import { randomInt } from '../../systems/rng.ts';
+import { cryptoRng, type Rng } from '../rng.ts';
 
 /** European single-zero wheel, pockets in clockwise order starting at 0. */
 export const WHEEL_ORDER = [
@@ -81,6 +81,6 @@ export function settleRoulette(bets: BetMap, n: number): SettleResult {
   return { returned, winningKeys };
 }
 
-export function spinRoulette(): number {
-  return randomInt(37);
+export function spinRoulette(rng: Rng = cryptoRng): number {
+  return rng.int(37);
 }

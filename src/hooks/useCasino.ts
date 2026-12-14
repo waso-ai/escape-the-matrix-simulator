@@ -46,8 +46,13 @@ export function useTimeLeft() {
   const session = useContext(CasinoContext);
   const [left, setLeft] = useState(() => session.getTimeLeft());
   useEffect(() => {
-    const id = window.setInterval(() => setLeft(session.getTimeLeft()), 100);
-    return () => window.clearInterval(id);
+    const update = () => setLeft(session.getTimeLeft());
+    const id = window.setInterval(update, 100);
+    document.addEventListener('visibilitychange', update); // right value at once when coming back
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', update);
+    };
   }, [session]);
   return left;
 }

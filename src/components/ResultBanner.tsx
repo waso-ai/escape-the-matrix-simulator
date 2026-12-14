@@ -19,7 +19,7 @@ const tone = {
 
 export function ResultBanner({ result }: { result: RoundResult | null }) {
   return (
-    <div className="flex min-h-[64px] items-center justify-center" aria-live="polite">
+    <div className="flex min-h-[64px] max-md:min-h-[52px] items-center justify-center" aria-live="polite">
       <AnimatePresence mode="wait">
         {result && (
           <motion.div
@@ -28,7 +28,7 @@ export function ResultBanner({ result }: { result: RoundResult | null }) {
             animate={{ opacity: 1, y: 0, scale: result.kind === 'bigwin' ? [0.9, 1.08, 1] : 1 }}
             exit={{ opacity: 0, y: -6, scale: 0.96 }}
             transition={{ type: 'spring', stiffness: 400, damping: 24 }}
-            className={`flex items-center gap-3 rounded-2xl border px-5 py-2.5 ${tone[result.kind]}`}
+            className={`flex items-center gap-3 rounded-2xl border px-5 py-2.5 max-md:gap-2 max-md:px-3 max-md:py-2 ${tone[result.kind]}`}
           >
             <span className="font-display text-lg font-bold tracking-wide">{result.title}</span>
             {result.net !== 0 && (

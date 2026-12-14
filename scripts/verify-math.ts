@@ -1,14 +1,14 @@
 /**
  * Exact math checks for all games. Run with: node scripts/verify-math.ts
  */
-import { SYMBOLS, PAYLINES, REEL_STRIPS, evaluateLine, type SymbolId } from '../src/games/slots/slotsLogic.ts';
-import { describeBet } from '../src/games/roulette/rouletteLogic.ts';
-import { PLINKO_MULTIPLIERS, PLINKO_ROWS } from '../src/games/plinko/plinkoLogic.ts';
-import { minesMultiplier, MINES_TILES } from '../src/games/mines/minesLogic.ts';
-import { stepMultiplier, winProbability } from '../src/games/hilo/hiloLogic.ts';
-import { COINFLIP_MULTIPLIER } from '../src/games/coinflip/coinflipLogic.ts';
-import { WHEEL_SEGMENTS, WHEEL_VALUES, wheelPayout } from '../src/games/wheel/wheelLogic.ts';
-import { drawCrashPoint } from '../src/games/crash/crashLogic.ts';
+import { SYMBOLS, PAYLINES, REEL_STRIPS, evaluateLine, type SymbolId } from '../src/shared/logic/slots.ts';
+import { describeBet } from '../src/shared/logic/roulette.ts';
+import { PLINKO_MULTIPLIERS, PLINKO_ROWS } from '../src/shared/logic/plinko.ts';
+import { minesMultiplier, MINES_TILES } from '../src/shared/logic/mines.ts';
+import { stepMultiplier, winProbability } from '../src/shared/logic/hilo.ts';
+import { COINFLIP_MULTIPLIER } from '../src/shared/logic/coinflip.ts';
+import { WHEEL_SEGMENTS, WHEEL_VALUES, wheelPayout } from '../src/shared/logic/wheel.ts';
+import { drawCrashPoint } from '../src/shared/logic/crash.ts';
 
 // Glücksrad: exact, every field
 {

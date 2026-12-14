@@ -1,13 +1,14 @@
 import { motion } from 'framer-motion';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { useRef, useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { BetSelector, defaultBet } from '../../components/BetSelector';
 import { Button } from '../../components/Button';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
 import { formatCoins } from '../../systems/EconomySystem';
 import { sfx } from '../../systems/SoundSystem';
-import { MAX_CHANCE, MIN_CHANCE, dicePayout, isWin, multiplier, rollDice, winChance, type DiceMode } from './diceLogic';
+import { MAX_CHANCE, MIN_CHANCE, dicePayout, multiplier, winChance, type DiceMode } from '../../shared/logic/dice';
 
 export default function DiceGame() {
   const { session, balance, minBet, running } = useCasino();
@@ -40,11 +41,11 @@ export default function DiceGame() {
   const roll = async () => {
     if (rolling || busy.current) return;
     busy.current = true;
-    const tx = await session.beginRound('dice', bet);
+    const round = await session.play({ game: 'dice', mode, target }, bet);
     busy.current = false;
-    if (!tx) return;
-    const stake = bet;
-    const result = rollDice();
+    if (round?.data.game !== 'dice') return;
+    const { tx, returned, wager: stake } = round;
+    const { roll: result, win } = round.data;
     setRolling(true);
     setBanner(null);
     setLastWin(null);
@@ -55,9 +56,7 @@ export default function DiceGame() {
     }, 50);
     window.setTimeout(() => {
       window.clearInterval(shuffle);
-      const win = isWin(mode, target, result);
-      const returned = win ? dicePayout(stake, chance) : 0;
-      session.settleRound(tx, returned);
+      session.finish(tx);
       setDisplay(result);
       setLastWin(win);
       setRolling(false);
@@ -77,13 +76,13 @@ export default function DiceGame() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
-      <div className="panel flex flex-col gap-8 rounded-[28px] p-6 sm:p-10">
+      <div className="panel flex flex-col gap-8 rounded-[28px] p-6 max-md:gap-4 max-md:p-4 sm:p-10">
         <div className="flex flex-col items-center gap-2">
           <motion.div
             key={lastWin === null ? 'n' : `${display}`}
             initial={lastWin === null ? false : { scale: 1.25 }}
             animate={{ scale: 1 }}
-            className={`font-mono text-7xl font-bold tabular sm:text-8xl ${
+            className={`font-mono text-6xl font-bold tabular sm:text-8xl ${
               lastWin === null ? 'text-text' : lastWin ? 'text-win drop-shadow-[0_0_24px_rgb(79_227_154/0.5)]' : 'text-lose'
             }`}
           >
@@ -130,10 +129,10 @@ export default function DiceGame() {
           {[
             { label: 'Multiplikator', value: `×${mult.toLocaleString('de-AT', { maximumFractionDigits: 4 })}` },
             { label: 'Gewinnchance', value: `${chance}%` },
-            { label: 'Möglicher Gewinn', value: formatCoins(dicePayout(bet, chance)) },
+            { label: 'Mögl. Gewinn', value: formatCoins(dicePayout(bet, chance)) },
           ].map((s) => (
-            <div key={s.label} className="rounded-xl border border-line bg-black/30 p-3 text-center">
-              <div className="text-[11px] uppercase tracking-[0.14em] text-muted">{s.label}</div>
+            <div key={s.label} className="rounded-xl border border-line bg-black/30 p-3 text-center max-md:px-1 max-md:py-2">
+              <div className="text-[11px] uppercase tracking-[0.14em] text-muted max-md:text-[10px] max-md:tracking-normal">{s.label}</div>
               <div className="mt-1 font-mono text-lg font-bold text-gold-bright">{s.value}</div>
             </div>
           ))}
@@ -143,7 +142,7 @@ export default function DiceGame() {
       </div>
 
       <div className="flex flex-col gap-4">
-        <div className="panel flex flex-col gap-4 rounded-2xl p-5">
+        <ActionDock>
           <BetSelector value={bet} onChange={setBet} disabled={rolling} />
           <div className="grid grid-cols-2 gap-2">
             <Button variant={mode === 'under' ? 'dark' : 'ghost'} className={mode === 'under' ? '!border-gold/60 text-gold-bright' : ''} onClick={() => switchMode('under')} disabled={rolling}>
@@ -156,7 +155,7 @@ export default function DiceGame() {
           <Button variant="gold" size="lg" onClick={() => void roll()} disabled={!running || rolling || bet > state.balance || bet < level.minBet} silent>
             {rolling ? 'Würfelt …' : 'Würfeln'}
           </Button>
-        </div>
+        </ActionDock>
         <div className="panel rounded-2xl p-5">
           <div className="mb-3 text-xs uppercase tracking-[0.18em] text-muted">Letzte Würfe</div>
           <div className="flex flex-wrap gap-1.5">

@@ -1,6 +1,6 @@
 import { motion } from 'framer-motion';
 import { memo } from 'react';
-import { WHEEL_ORDER, colorOf } from './rouletteLogic';
+import { WHEEL_ORDER, colorOf } from '../../shared/logic/roulette';
 
 const SEG = 360 / WHEEL_ORDER.length;
 const FILL = { red: '#c8283c', black: '#17141c', green: '#11875a' };
@@ -90,7 +90,7 @@ const WheelFace = memo(function WheelFace({ highlight }: { highlight: number | n
 export function RouletteWheel({ wheelRotation, ballRotation, spinning, duration, result }: Props) {
   const transition = { duration: spinning ? duration : 0, ease: EASE };
   return (
-    <div className="relative aspect-square w-full max-w-[380px] rounded-full shadow-[0_30px_80px_-20px_rgb(0_0_0/0.9),0_0_70px_-10px_rgb(233_196_106/0.25)]">
+    <div className="relative aspect-square w-full max-w-[380px] max-md:max-w-[200px] rounded-full shadow-[0_30px_80px_-20px_rgb(0_0_0/0.9),0_0_70px_-10px_rgb(233_196_106/0.25)]">
       {/* Static bowl */}
       <svg viewBox="0 0 400 400" className="absolute inset-0 h-full w-full">
         <defs>

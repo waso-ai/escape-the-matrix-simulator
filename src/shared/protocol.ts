@@ -1,6 +1,7 @@
 /** WebSocket protocol between the co-op client and the authoritative game server. */
 import type { GameId } from './games.ts';
 import type { QuestDef, QuestStates } from './quests.ts';
+import type { RoundAction, RoundInput, RoundView } from './rounds.ts';
 import type { RunState } from './run.ts';
 import type { ConsumableStock, OwnedUpgrades } from './upgrades.ts';
 
@@ -74,14 +75,16 @@ export interface RoomSnapshot {
 }
 
 export type ClientMsg =
-  | { t: 'create'; name: string }
-  | { t: 'join'; code: string; name: string }
-  | { t: 'rejoin'; code: string; playerId: string; secret: string }
+  | { t: 'create'; name: string; v: number }
+  | { t: 'join'; code: string; name: string; v: number }
+  | { t: 'rejoin'; code: string; playerId: string; secret: string; v: number; fresh?: boolean }
   | { t: 'leave' }
   | { t: 'ready'; ready: boolean }
-  | { t: 'bet'; req: string; tx: string; game: GameId; wager: number }
-  | { t: 'raise'; req: string; tx: string; amount: number }
-  | { t: 'settle'; tx: string; returned: number }
+  /** Clients only send stake and decisions — the server decides every outcome. */
+  | { t: 'play'; req: string; tx: string; wager: number; input: RoundInput }
+  | { t: 'act'; req: string; tx: string; action: RoundAction }
+  /** The client has shown the result; the server credits what it decided itself. */
+  | { t: 'finish'; tx: string }
   | { t: 'game'; game: GameId | null }
   | { t: 'continue' }
   | { t: 'propose'; key: string }
@@ -92,9 +95,13 @@ export type ClientMsg =
 export type ServerMsg =
   | { t: 'welcome'; code: string; playerId: string; secret: string }
   | { t: 'state'; room: RoomSnapshot }
-  | { t: 'ack'; req: string; ok: boolean; reason?: string }
+  | { t: 'ack'; req: string; ok: boolean; reason?: string; round?: RoundView }
+  /** A round ended by itself (Crash). */
+  | { t: 'round'; round: RoundView }
   /** Lightweight avatar movement relay (no full snapshot). */
   | { t: 'pos'; id: string; x: number; y: number }
   | { t: 'error'; message: string; fatal?: boolean };
 
 export const WS_PATH = '/ws';
+/** Page and server must speak the same version (Vercel and Render deploy separately). */
+export const PROTOCOL_VERSION = 2;

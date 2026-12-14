@@ -176,7 +176,7 @@ export interface PurchaseInfo {
 /** What buying `key` would cost right now, and whether it is allowed. */
 export function purchaseInfo(key: string, owned: OwnedUpgrades, stock: ConsumableStock, levelIndex: number): PurchaseInfo | null {
   const [kind, id] = key.split(':');
-  if (kind === 'line' && id in LINE_BY_ID) {
+  if (kind === 'line' && Object.hasOwn(LINE_BY_ID, id)) {
     const line = LINE_BY_ID[id as UpgradeLineId];
     const have = owned[line.id] ?? 0;
     const tier = line.tiers[have];
@@ -185,7 +185,7 @@ export function purchaseInfo(key: string, owned: OwnedUpgrades, stock: Consumabl
       return { key: key as PurchaseKey, name: tier.name, cost: tier.cost, available: false, reason: `Ab Level ${tier.unlockLevel + 1}` };
     return { key: key as PurchaseKey, name: tier.name, cost: tier.cost, available: true };
   }
-  if (kind === 'item' && id in CONSUMABLE_BY_ID) {
+  if (kind === 'item' && Object.hasOwn(CONSUMABLE_BY_ID, id)) {
     const c = CONSUMABLE_BY_ID[id as ConsumableId];
     if (c.unlockLevel > levelIndex) return { key: key as PurchaseKey, name: c.name, cost: c.cost, available: false, reason: `Ab Level ${c.unlockLevel + 1}` };
     if ((stock[c.id] ?? 0) >= 1) return { key: key as PurchaseKey, name: c.name, cost: c.cost, available: false, reason: 'Schon im Inventar' };

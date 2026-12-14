@@ -1,5 +1,5 @@
 import { Bell, Cherry, Citrus, Clover, Crown, Gem } from 'lucide-react';
-import type { SymbolId } from './slotsLogic';
+import type { SymbolId } from '../../shared/logic/slots';
 
 const STYLE: Record<SymbolId, { color: string; glow: string }> = {
   cherry: { color: '#ff4d6a', glow: 'rgb(255 77 106 / 0.45)' },

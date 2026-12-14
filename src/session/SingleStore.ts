@@ -12,14 +12,13 @@ import {
 import {
   createRun,
   openWagerOf,
-  placeBet,
-  raiseBet,
-  settleBet,
   startRun,
-  tickRun,
   timeLeftMs,
   type RunState,
+  type SettleOutcome,
 } from '../shared/run';
+import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
+import { RunRuntime } from '../shared/runtime';
 import {
   applyPurchase,
   computeEffects,
@@ -133,14 +132,21 @@ class SingleStore implements CasinoSession {
   private levelLog: { def: QuestDef; reward: number }[] = [];
   private toastId = 0;
   private version = 0;
+  /** Decides all rounds of the current attempt (same code as on the server). */
+  private rt: RunRuntime | null = null;
+  private roundListeners = new Map<string, (view: RoundView) => void>();
+  /** Set while the tab was hidden, so the UI can say that the clock stood still. */
+  awayNotice = false;
 
   constructor() {
     this.profile = loadProfile();
+    this.restoreSummary();
     setSoundEnabled(this.profile.settings.sound);
     this.rebuildView();
     if (typeof window !== 'undefined') {
       this.lastTick = performance.now();
       window.setInterval(() => this.tick(), 200);
+      document.addEventListener('visibilitychange', () => this.onVisibility());
     }
   }
 
@@ -199,14 +205,42 @@ class SingleStore implements CasinoSession {
     this.lastTick = performance.now();
   }
 
-  private tick() {
+  /** The clock stands still while the page is in the background. */
+  private onVisibility() {
+    if (document.visibilityState === 'hidden') {
+      this.tick(true); // count the time up to this moment
+      this.awayNotice = this.clockActive && this.profile.run?.status === 'running';
+      this.persist();
+      return;
+    }
+    this.lastTick = performance.now(); // time spent away is not counted
+    if (this.awayNotice) {
+      this.emit(false);
+      window.setTimeout(() => {
+        this.awayNotice = false;
+        this.emit(false);
+      }, 4000);
+    }
+  }
+
+  private runtime(): RunRuntime | null {
+    const run = this.profile.run;
+    if (!run) return (this.rt = null);
+    if (!this.rt) this.rt = new RunRuntime(run, computeEffects(this.profile.upgrades));
+    return this.rt;
+  }
+
+  private tick(force = false) {
     const now = performance.now();
     const delta = now - this.lastTick;
     this.lastTick = now;
+    if (!force && document.visibilityState === 'hidden') return;
     const run = this.profile.run;
-    if (!this.clockActive || !run || run.status !== 'running') return;
-    const { run: next, events } = tickRun(run, delta);
-    this.profile = { ...this.profile, run: next };
+    const rt = this.runtime();
+    if (!this.clockActive || !run || !rt || run.status !== 'running') return;
+    // Some phones freeze a page without telling it: a huge gap means nobody was playing.
+    const events = rt.setElapsed(run.elapsedMs + (delta > 3000 ? 0 : delta));
+    this.profile = { ...this.profile, run: rt.run };
     if (events.length) {
       this.handleEvents(events);
       this.finishLevel();
@@ -221,32 +255,57 @@ class SingleStore implements CasinoSession {
   getTimeLeft = () => timeLeftMs(this.profile.run ?? this.view.run);
 
   // ---------- CasinoSession ----------
-  async beginRound(game: GameId, wager: number): Promise<string | null> {
-    const run = this.profile.run;
-    if (!run) return null;
+  async play(input: RoundInput, wager: number): Promise<RoundView | null> {
+    const rt = this.runtime();
+    if (!rt) return null;
+    this.closeRounds(input.game); // a round that was never finished
     const tx = newTxId('s');
-    const res = placeBet(run, tx, wager, game, PLAYER);
+    const res = rt.play(tx, PLAYER, wager, input, this.profile.highestLevelIndex, Date.now());
     if (!res.ok) return null;
-    this.profile = { ...this.profile, run: res.run };
+    this.profile = { ...this.profile, run: rt.run };
     this.emit();
-    return tx;
+    const due = rt.dueAt(tx);
+    if (due !== null) window.setTimeout(() => this.resolveDue(tx), Math.max(0, due - Date.now()));
+    return res.view;
   }
 
-  async raiseRound(tx: string, amount: number): Promise<boolean> {
-    const run = this.profile.run;
-    if (!run) return false;
-    const res = raiseBet(run, tx, amount);
-    if (!res.ok) return false;
-    this.profile = { ...this.profile, run: res.run };
-    this.emit();
-    return true;
+  private resolveDue(tx: string) {
+    const view = this.rt?.resolveDue(tx, Date.now() + 5);
+    if (view) this.roundListeners.get(tx)?.(view);
   }
 
-  settleRound(tx: string, returned: number) {
-    const run = this.profile.run;
-    if (!run) return;
-    const out = settleBet(run, tx, returned, computeEffects(this.profile.upgrades));
-    this.profile = { ...this.profile, run: out.run };
+  async act(tx: string, action: RoundAction): Promise<RoundView | null> {
+    const rt = this.runtime();
+    const res = rt?.act(tx, PLAYER, action, Date.now());
+    if (!rt || !res?.ok) return null;
+    this.profile = { ...this.profile, run: rt.run };
+    this.emit();
+    return res.view;
+  }
+
+  onRound(tx: string, cb: (view: RoundView) => void) {
+    this.roundListeners.set(tx, cb);
+    return () => void this.roundListeners.delete(tx);
+  }
+
+  finish(tx: string) {
+    const rt = this.runtime();
+    const out = rt?.finish(tx, PLAYER);
+    if (!rt || !out) return;
+    this.credit(out, rt);
+    this.emit();
+  }
+
+  private closeRounds(game?: GameId) {
+    const rt = this.runtime();
+    if (!rt || rt.roundsOf(PLAYER, game).length === 0) return;
+    const outs = game ? rt.closeBlocking(PLAYER, game, Date.now()) : rt.closeOpen(PLAYER, Date.now());
+    outs.forEach((out) => this.credit(out, rt));
+    if (outs.length) this.emit();
+  }
+
+  private credit(out: SettleOutcome, rt: RunRuntime) {
+    this.profile = { ...this.profile, run: rt.run };
     if (out.ok && out.game) {
       const s = this.profile.stats;
       this.profile.stats = {
@@ -262,11 +321,10 @@ class SingleStore implements CasinoSession {
       this.handleEvents(out.events);
       if (out.run.status !== 'running') this.finishLevel();
     }
-    this.emit();
   }
 
-  setCurrentGame() {
-    /* solo: nothing to sync */
+  setCurrentGame(game: GameId | null) {
+    if (game === null) this.closeRounds(); // left the table
   }
 
   // ---------- feed / quests ----------
@@ -320,7 +378,20 @@ class SingleStore implements CasinoSession {
     const won = run.status === 'won';
     const s = this.profile.stats;
     this.profile.stats = { ...s, levelsCleared: s.levelsCleared + (won ? 1 : 0), levelsFailed: s.levelsFailed + (won ? 0 : 1) };
-    this.summary = {
+    this.summary = this.buildSummary(run);
+    this.levelLog = [];
+    won ? sfx.levelUp() : sfx.lose();
+  }
+
+  /** The page was reloaded on the result screen: show it again, so the result still counts. */
+  private restoreSummary() {
+    const run = this.profile.run;
+    if (run && (run.status === 'won' || run.status === 'failed')) this.summary = this.buildSummary(run);
+  }
+
+  private buildSummary(run: RunState): LevelSummary {
+    const won = run.status === 'won';
+    return {
       id: Date.now(),
       won,
       failReason: run.failReason,
@@ -335,8 +406,6 @@ class SingleStore implements CasinoSession {
       tokensEarned: this.levelLog.reduce((a, q) => a + q.reward, 0),
       hardcoreReset: !won && this.profile.hardcore,
     };
-    this.levelLog = [];
-    won ? sfx.levelUp() : sfx.lose();
   }
 
   // ---------- level flow ----------
@@ -350,6 +419,7 @@ class SingleStore implements CasinoSession {
     if (cur && cur.status === 'running') return;
     const fx = computeEffects(this.profile.upgrades, this.profile.stock);
     const run = startRun(createRun(this.profile.levelIndex, fx, Math.random));
+    this.rt = null;
     this.profile = { ...this.profile, run, stock: consumeStock(this.profile.stock) };
     this.summary = null;
     this.levelLog = [];
@@ -379,6 +449,7 @@ class SingleStore implements CasinoSession {
       this.profile = { ...this.profile, run: null };
     }
     this.summary = null;
+    this.rt = null;
     this.emit();
   }
 
@@ -419,6 +490,7 @@ class SingleStore implements CasinoSession {
 
   newGame() {
     this.profile = freshProfile(this.profile.settings);
+    this.rt = null;
     this.summary = null;
     this.toasts = [];
     this.feed = [];

@@ -12,9 +12,9 @@ const styles: Record<Variant, string> = {
 };
 
 const sizes = {
-  sm: 'h-9 px-3 text-sm rounded-lg',
+  sm: 'h-9 max-md:h-11 px-3 text-sm rounded-lg',
   md: 'h-11 px-5 text-sm rounded-xl',
-  lg: 'h-14 px-8 text-base rounded-2xl tracking-wide',
+  lg: 'h-14 max-md:h-12 px-8 max-md:px-4 text-base rounded-2xl tracking-wide',
 };
 
 interface ButtonProps extends HTMLMotionProps<'button'> {

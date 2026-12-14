@@ -108,6 +108,35 @@ body {
   touch-action: none;
 }
 
+/* 3D casino loading screen */
+@keyframes loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.loading-wheel {
+  animation: loading-spin 2.6s cubic-bezier(0.5, 0.1, 0.4, 0.95) infinite;
+}
+@keyframes loading-slide {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(320%);
+  }
+}
+.loading-bar {
+  animation: loading-slide 1.4s ease-in-out infinite;
+}
+.loading-floor {
+  background-image:
+    repeating-linear-gradient(90deg, rgb(233 196 106 / 0.28) 0 1px, transparent 1px 60px),
+    repeating-linear-gradient(0deg, rgb(233 196 106 / 0.28) 0 1px, transparent 1px 34px);
+  transform: perspective(260px) rotateX(58deg);
+  transform-origin: 50% 0;
+  mask-image: linear-gradient(transparent, black 70%);
+}
+
 @keyframes avatar-bob {
   0%,
   100% {

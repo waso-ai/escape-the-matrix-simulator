@@ -1,11 +1,12 @@
 import { motion } from 'framer-motion';
 import { useState } from 'react';
+import { ActionDock } from '../../components/ActionDock';
 import { BetSelector, defaultBet } from '../../components/BetSelector';
 import { Button } from '../../components/Button';
 import { ResultBanner, makeResult, type RoundResult } from '../../components/ResultBanner';
 import { useCasino, useSpeed } from '../../hooks/useCasino';
 import { sfx } from '../../systems/SoundSystem';
-import { PLINKO_MULTIPLIERS, PLINKO_ROWS, dropBall, plinkoPayout } from './plinkoLogic';
+import { PLINKO_MULTIPLIERS, PLINKO_ROWS } from '../../shared/logic/plinko';
 
 const W = 600;
 const TOP = 40;
@@ -39,10 +40,10 @@ export default function PlinkoGame() {
   const [pending, setPending] = useState(0);
 
   const drop = async () => {
-    const tx = await session.beginRound('plinko', bet);
-    if (!tx) return;
-    const stake = bet;
-    const { path, bucket } = dropBall();
+    const round = await session.play({ game: 'plinko' }, bet);
+    if (round?.data.game !== 'plinko') return;
+    const { tx, returned, wager: stake } = round;
+    const { path, bucket } = round.data;
     const xs = [W / 2];
     const ys = [TOP - 24];
     let rights = 0;
@@ -61,8 +62,7 @@ export default function PlinkoGame() {
     const ticks = window.setInterval(() => sfx.tick(), (duration * 1000) / PLINKO_ROWS);
     window.setTimeout(() => {
       window.clearInterval(ticks);
-      const returned = plinkoPayout(stake, bucket);
-      session.settleRound(tx, returned);
+      session.finish(tx);
       setBalls((b) => b.filter((x) => x.id !== ball.id));
       setPending((p) => p - 1);
       setHit({ bucket, id: ball.id });
@@ -114,13 +114,13 @@ export default function PlinkoGame() {
         <ResultBanner result={banner} />
       </div>
 
-      <div className="panel flex flex-col gap-4 rounded-2xl p-5">
+      <ActionDock>
         <BetSelector value={bet} onChange={setBet} />
         <Button variant="gold" size="lg" onClick={() => void drop()} disabled={!running || bet > balance || bet < minBet || pending >= 5} silent>
           Kugel fallen lassen
         </Button>
-        <p className="text-center text-xs text-faint">Bis zu 5 Kugeln gleichzeitig · {PLINKO_ROWS} Reihen · RTP ≈ 97,5 %</p>
-      </div>
+        <p className="text-center text-xs text-faint max-md:hidden">Bis zu 5 Kugeln gleichzeitig · {PLINKO_ROWS} Reihen · RTP ≈ 97,5 %</p>
+      </ActionDock>
     </div>
   );
 }

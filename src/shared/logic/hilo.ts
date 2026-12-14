@@ -1,4 +1,4 @@
-import { randomInt } from '../../systems/rng.ts';
+import { cryptoRng, type Rng } from '../rng.ts';
 
 /**
  * Higher or Lower with an infinite deck: each card rank 1 (A) … 13 (K) is equally likely.
@@ -17,8 +17,8 @@ export interface HiloCard {
 }
 
 let serial = 0;
-export function drawHiloCard(): HiloCard {
-  return { rank: randomInt(13) + 1, suit: SUITS[randomInt(4)], id: ++serial };
+export function drawHiloCard(rng: Rng = cryptoRng): HiloCard {
+  return { rank: rng.int(13) + 1, suit: SUITS[rng.int(4)], id: ++serial };
 }
 
 export type Guess = 'higher' | 'lower';
