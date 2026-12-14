@@ -52,6 +52,8 @@ export interface CasinoView {
   feed: FeedItem[];
   /** Hardcore mode: a failed level restarts the run at level 1. */
   hardcore: boolean;
+  /** The daily challenge: played on the server, but alone. */
+  daily?: boolean;
 }
 
 /** The economy backend the games talk to. Implemented locally (solo) and over WebSocket (co-op). */

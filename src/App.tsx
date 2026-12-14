@@ -15,6 +15,7 @@ import { GAMES, getGame } from './data/games';
 import { CasinoContext, useRemote, useSolo } from './hooks/useCasino';
 import { CasinoFloor } from './pages/CasinoFloor';
 import { CoopLobby, CoopRoom, CoopShop } from './pages/CoopPages';
+import { DailyLeaveModal, DailyPage, DailyResult } from './pages/DailyPage';
 import { GamePage } from './pages/GamePage';
 import { MainMenu } from './pages/MainMenu';
 import { SoloShop } from './pages/SoloShop';
@@ -25,10 +26,10 @@ import { ESCAPE_LEVEL_INDEX, getLevel } from './shared/levels';
 import { inviteCode } from './shared/team';
 import { rainOpacity } from './world/cracks';
 
-type Screen = 'menu' | 'floor' | 'game' | 'shop' | 'coop';
+type Screen = 'menu' | 'floor' | 'game' | 'shop' | 'coop' | 'daily';
 
 const NAV_KEY = 'gilded-ascent:nav';
-const SCREENS: Screen[] = ['menu', 'floor', 'game', 'shop', 'coop'];
+const SCREENS: Screen[] = ['menu', 'floor', 'game', 'shop', 'coop', 'daily'];
 
 function readNav(): { screen?: Screen; gameId?: GameId } {
   try {
@@ -47,6 +48,8 @@ export default function App() {
   const remote = useRemote();
   const room = remote.room;
   const inCoop = !!room;
+  const inDaily = !!room?.daily; // also a room on the server, but with one player
+  const [leavingDaily, setLeavingDaily] = useState(false);
   const session = inCoop ? remoteSession : singleStore;
   const profile = solo.getProfile();
 
@@ -133,7 +136,7 @@ export default function App() {
   // ---------- story ----------
   const summary = inCoop ? (room.phase === 'summary' ? room.summary : null) : solo.summary;
   const [endingSeen, setEndingSeen] = useState(0);
-  const showEnding = !!summary?.won && summary.levelIndex === ESCAPE_LEVEL_INDEX && endingSeen !== summary.id;
+  const showEnding = !inDaily && !!summary?.won && summary.levelIndex === ESCAPE_LEVEL_INDEX && endingSeen !== summary.id;
   const showIntro = !inCoop && screen === 'menu' && !profile.introSeen;
 
   // ---------- navigation ----------
@@ -146,6 +149,12 @@ export default function App() {
     remote.leave();
     setGameId(null);
     setScreen('menu');
+  };
+  const leaveDaily = () => {
+    setLeavingDaily(false);
+    remote.leave();
+    setGameId(null);
+    setScreen('daily');
   };
   const goMenu = () => {
     if (inCoop) return; // in co-op the logo does not leave the room
@@ -171,12 +180,15 @@ export default function App() {
       page = <GamePage game={game} onBack={() => setGameId(null)} />;
       pageKey = `coop-game-${game.id}`;
     } else {
-      page = <CasinoFloor onOpenGame={setGameId} onLeave={leaveCoop} newGames={newGames} />;
+      page = <CasinoFloor onOpenGame={setGameId} onLeave={inDaily ? () => setLeavingDaily(true) : leaveCoop} newGames={inDaily ? [] : newGames} />;
       pageKey = 'coop-floor';
     }
   } else if (screen === 'coop') {
     page = <CoopLobby invited={invited} onBack={() => setScreen('menu')} />;
     pageKey = 'coop-lobby';
+  } else if (screen === 'daily') {
+    page = <DailyPage onBack={() => setScreen('menu')} />;
+    pageKey = 'daily';
   } else if (screen === 'shop') {
     page = <SoloShop onStart={startSolo} onBack={() => setScreen('menu')} />;
     pageKey = 'shop';
@@ -204,11 +216,11 @@ export default function App() {
     );
     pageKey = 'floor';
   } else {
-    page = <MainMenu onStartSolo={startSolo} onShop={() => setScreen('shop')} onCoop={() => setScreen('coop')} />;
+    page = <MainMenu onStartSolo={startSolo} onShop={() => setScreen('shop')} onCoop={() => setScreen('coop')} onDaily={() => setScreen('daily')} />;
     pageKey = 'menu';
   }
 
-  const tokens = inCoop ? room.players.find((p) => p.id === remote.identity?.playerId)?.tokens ?? 0 : profile.tokens;
+  const tokens = inCoop && !inDaily ? room.players.find((p) => p.id === remote.identity?.playerId)?.tokens ?? 0 : profile.tokens;
 
   return (
     <CasinoContext.Provider value={session}>
@@ -216,7 +228,7 @@ export default function App() {
         <div className="ambient" />
         <CodeRain opacity={rainOpacity(level.index)} className="!fixed inset-0 z-0" />
         <div className="relative z-10">
-          <Navbar onHome={goMenu} onSettings={() => setSettingsOpen(true)} tokens={tokens} coopCode={room?.code} />
+          <Navbar onHome={goMenu} onSettings={() => setSettingsOpen(true)} tokens={tokens} coopCode={inDaily ? undefined : room?.code} />
           {inCoop && remote.status !== 'open' && (
             <div className="bg-lose/15 py-2 text-center text-sm text-lose">Verbindung unterbrochen – verbinde neu …</div>
           )}
@@ -243,7 +255,9 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        {inCoop && <QuickChat />}
+        {inCoop && !inDaily && <QuickChat />}
+        <AnimatePresence>{inDaily && room.phase === 'summary' && <DailyResult key="daily-result" onDone={leaveDaily} />}</AnimatePresence>
+        <DailyLeaveModal open={leavingDaily && inDaily && room.phase === 'playing'} ranked={!!room?.daily?.ranked} onClose={() => setLeavingDaily(false)} onLeave={leaveDaily} />
 
         {/* Solo result */}
         {!inCoop && (
@@ -280,7 +294,7 @@ export default function App() {
         )}
 
         {/* Co-op result */}
-        {inCoop && (
+        {inCoop && !inDaily && (
           <LevelSummaryOverlay
             summary={showEnding ? null : summary}
             primary={{

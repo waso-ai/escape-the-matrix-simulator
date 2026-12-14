@@ -42,7 +42,7 @@ export function GamePage({ game, onBack }: { game: GameDefinition; onBack: () =>
         <div className="mb-4 rounded-2xl border border-gold/30 bg-gold/5 px-4 py-3 text-sm text-gold-bright">Das Level ist beendet – neue Einsätze sind erst im nächsten Versuch möglich.</div>
       )}
       <Component />
-      {view.mode === 'multi' && (
+      {view.mode === 'multi' && !view.daily && (
         <div className="mt-6">
           <ActivityFeed items={view.feed} title="Gemeinsame Aktivität" max={6} />
         </div>

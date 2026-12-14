@@ -1,4 +1,5 @@
 /** WebSocket protocol between the co-op client and the authoritative game server. */
+import type { DailyBoard, DailyDef } from './daily.ts';
 import type { GameId } from './games.ts';
 import type { QuestDef, QuestStates } from './quests.ts';
 import type { RoundAction, RoundInput, RoundView } from './rounds.ts';
@@ -76,12 +77,18 @@ export interface RoomSnapshot {
   hardcore: boolean;
   /** Highest level number cleared in hardcore mode in this room. */
   hardcoreBest: number;
+  /** Set when this "room" is one player's attempt at the daily challenge. */
+  daily: { def: DailyDef; ranked: boolean } | null;
 }
 
 export type ClientMsg =
   | { t: 'create'; name: string; v: number }
   | { t: 'join'; code: string; name: string; v: number }
   | { t: 'rejoin'; code: string; playerId: string; secret: string; v: number; fresh?: boolean }
+  /** Start the daily challenge (scored if the name still has its attempt today). */
+  | { t: 'daily'; name: string; v: number }
+  /** Ask for today's challenge and leaderboard. */
+  | { t: 'board'; name: string; v: number }
   | { t: 'leave' }
   | { t: 'ready'; ready: boolean }
   /** Clients only send stake and decisions — the server decides every outcome. */
@@ -107,6 +114,7 @@ export type ServerMsg =
   /** Lightweight avatar movement relay (no full snapshot). */
   | { t: 'pos'; id: string; x: number; y: number }
   | { t: 'emote'; id: string; e: EmoteId }
+  | { t: 'board'; board: DailyBoard }
   | { t: 'error'; message: string; fatal?: boolean };
 
 export const WS_PATH = '/ws';

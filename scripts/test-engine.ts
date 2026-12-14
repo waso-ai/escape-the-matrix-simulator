@@ -14,6 +14,8 @@ import { abandonRound, actRound, autoResolve, autoResolveAt, parseInput, startRo
 import { RunRuntime } from '../src/shared/runtime.ts';
 import { GLITCHES, GLITCH_CONFIG, GLITCH_KINDS, drawGlitch, glitchBonus, projectElapsed, type ActiveGlitch, type GlitchKind } from '../src/shared/glitch.ts';
 import { EMOTE_LIMIT, allowEmote, getTeamLevel, inviteCode, inviteLink, isEmote, splitCost, teamFactors, votesNeeded } from '../src/shared/team.ts';
+import { compareEntries, createDailyRun, dailyDate, dailyDef, dailyRngs } from '../src/shared/daily.ts';
+import { MemoryStore } from '../server/leaderboard.ts';
 import { multiplierAt } from '../src/shared/logic/crash.ts';
 import { SPAWN, TABLES, findPath, frontSpot, isFree, moveWithCollision, nearbyTable } from '../src/world/layout.ts';
 
@@ -564,6 +566,69 @@ test('Einladungslink: Code rein, derselbe Code raus, Unsinn wird ignoriert', () 
   assert.equal(inviteCode(link.slice(link.indexOf('?'))), 'C7PQA');
   assert.equal(inviteCode('?raum=c7pqa&x=1'), 'C7PQA');
   for (const bad of ['', '?raum=', '?raum=ABC', '?raum=<b>xx', '?code=C7PQA']) assert.equal(inviteCode(bad), null);
+});
+
+test('Tages-Challenge: feste Werte pro Tag, sinnvoll und abwechslungsreich', () => {
+  assert.equal(dailyDate(Date.UTC(2026, 11, 14, 23, 30)), '2026-12-15', 'midnight in Vienna, not UTC');
+  assert.equal(dailyDate(Date.UTC(2026, 6, 14, 21, 59)), '2026-07-14');
+  const seen = new Set<string>();
+  for (let i = 0; i < 400; i++) {
+    const date = dailyDate(Date.UTC(2027, 0, 1 + i, 12));
+    const def = dailyDef(date);
+    assert.deepEqual(def, dailyDef(date));
+    const ratio = def.target / def.startCapital;
+    assert.ok(def.levelIndex >= 2 && def.levelIndex <= 5 && ratio >= 1.9 && ratio <= 3.1 && def.startCapital >= def.minBet * 10, JSON.stringify(def));
+    seen.add(`${def.levelIndex}/${def.startCapital}/${def.target}/${def.timeLimitMs}`);
+  }
+  assert.ok(seen.size > 40);
+  const run = createDailyRun(dailyDef('2026-12-15'));
+  assert.equal(run.balance, dailyDef('2026-12-15').startCapital);
+});
+
+test('Tages-Challenge: gleicher Zufall für alle, egal in welcher Reihenfolge gespielt wird', () => {
+  const def = dailyDef('2026-12-15');
+  const attempt = (order: RoundInput[]) => {
+    const { rngFor, glitchRng } = dailyRngs(def.date, 'geheim');
+    const rt = new RunRuntime(startRun({ ...createDailyRun(def), balance: 1_000_000, target: 1e12 }, glitchRng), noFx, def.levelIndex, rngFor, glitchRng);
+    const results: Record<string, number[]> = {};
+    order.forEach((input, i) => {
+      const r = rt.play(`t${i}`, 'p', 100, input, 0);
+      assert.ok(r.ok);
+      (results[input.game] ??= []).push(r.view.returned);
+      rt.finish(`t${i}`, 'p');
+    });
+    rt.setPlayTime(170_000);
+    return { results, glitch: [rt.run.glitchCount, rt.run.nextGlitchAt] };
+  };
+  const coin: RoundInput = { game: 'coinflip', pick: 'heads' };
+  const slot: RoundInput = { game: 'slots' };
+  const x = attempt([coin, coin, coin, slot, slot, slot, coin, slot]);
+  const y = attempt([slot, coin, slot, coin, coin, slot, slot, coin]);
+  assert.deepEqual(x, y);
+  const other = dailyRngs('2026-12-16', 'geheim').rngFor('coinflip', 0).int(1e9);
+  assert.notEqual(other, dailyRngs('2026-12-15', 'geheim').rngFor('coinflip', 0).int(1e9));
+  assert.notEqual(other, dailyRngs('2026-12-16', 'anderes').rngFor('coinflip', 0).int(1e9), 'needs the server secret');
+});
+
+const store = new MemoryStore();
+assert.equal(await store.claim('d', 'Anna'), true);
+assert.equal(await store.claim('d', ' anna'), false, 'one scored attempt per name');
+assert.equal(await store.claim('e', 'Anna'), true, 'new day, new attempt');
+await store.save('d', { name: 'Anna', won: false, balance: 900, timeMs: 1000 });
+await store.save('d', { name: 'Ben', won: true, balance: 2000, timeMs: 90_000 });
+await store.save('d', { name: 'Cem', won: true, balance: 2100, timeMs: 80_000 });
+await store.save('d', { name: 'Dora', won: false, balance: 1500, timeMs: 200_000 });
+await store.save('d', { name: 'ben', won: true, balance: 9999, timeMs: 1 });
+const top = await store.top('d', 3);
+const anna = await store.find('d', 'ANNA');
+const nobody = await store.find('d', 'Eva');
+test('Rangliste: Ziel erreicht vor Kontostand, ein Eintrag pro Name, eigener Platz', () => {
+  assert.deepEqual(top.entries.map((e) => e.name), ['Cem', 'Ben', 'Dora']);
+  assert.equal(top.total, 4);
+  assert.equal(anna.own?.rank, 4);
+  assert.equal(anna.used, true);
+  assert.deepEqual(nobody, { used: false, own: null });
+  assert.ok(compareEntries({ name: 'a', won: false, balance: 5, timeMs: 1 }, { name: 'b', won: false, balance: 5, timeMs: 2 }) < 0);
 });
 
 console.log(`\n${passed} Tests bestanden`);

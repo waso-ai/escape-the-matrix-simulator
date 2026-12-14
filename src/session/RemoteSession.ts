@@ -4,6 +4,7 @@ import { getLevel } from '../shared/levels';
 import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
 import { PROTOCOL_VERSION, WS_PATH, type ClientMsg, type RoomSnapshot, type ServerMsg } from '../shared/protocol';
 import { createRun, timeLeftMs, type RunState } from '../shared/run';
+import type { DailyBoard } from '../shared/daily';
 import type { EmoteId } from '../shared/team';
 import { computeEffects } from '../shared/upgrades';
 import { newTxId, type CasinoSession, type CasinoView } from './types';
@@ -165,6 +166,7 @@ class RemoteSession implements CasinoSession {
     };
     ws.onmessage = (ev) => this.onMessage(JSON.parse(String(ev.data)) as ServerMsg);
     ws.onclose = () => {
+      if (this.ws !== ws) return; // an old connection, a new one is already open
       this.ws = null;
       this.pending.forEach((resolve) => resolve(null));
       this.pending.clear();
@@ -192,7 +194,7 @@ class RemoteSession implements CasinoSession {
     this.retry = 0;
     this.status = 'idle';
     this.forget();
-    this.error = 'Der Multiplayer-Server ist nicht erreichbar. Der Koop-Modus braucht einen laufenden Spielserver – der Solo-Modus funktioniert trotzdem.';
+    this.error = 'Der Spielserver ist nicht erreichbar. Koop und Tages-Challenge brauchen ihn, der Solo-Modus funktioniert trotzdem.';
     this.emit();
   }
 
@@ -230,6 +232,10 @@ class RemoteSession implements CasinoSession {
         break;
       case 'emote':
         this.showBubble(msg.id, msg.e);
+        break;
+      case 'board':
+        this.board = msg.board;
+        this.emit();
         break;
       case 'ack': {
         const resolve = this.pending.get(msg.req);
@@ -296,9 +302,41 @@ class RemoteSession implements CasinoSession {
   leave() {
     this.raw({ t: 'leave' });
     this.forget();
+    this.disconnect();
+  }
+
+  private disconnect() {
+    const ws = this.ws;
     this.wantOpen = false;
-    this.ws?.close();
+    this.ws = null;
+    this.queue = [];
+    this.retry = 0;
+    this.status = 'idle';
+    this.pending.forEach((resolve) => resolve(null));
+    this.pending.clear();
+    ws?.close();
     this.emit();
+  }
+
+  // ---------- daily challenge ----------
+  /** Today's challenge and leaderboard, null until the server has answered. */
+  board: DailyBoard | null = null;
+
+  loadBoard(name: string) {
+    this.error = null;
+    this.send({ t: 'board', name, v: PROTOCOL_VERSION });
+  }
+
+  startDaily(name: string) {
+    saveName(name);
+    this.forget();
+    this.error = null;
+    this.send({ t: 'daily', name, v: PROTOCOL_VERSION });
+  }
+
+  /** Leaving a page that only needed the connection for the leaderboard. */
+  release() {
+    if (!this.room && !this.identity && this.ws) this.disconnect();
   }
 
   setReady(ready: boolean) {
@@ -356,6 +394,7 @@ class RemoteSession implements CasinoSession {
       players: room?.players ?? [],
       feed: room?.feed ?? [],
       hardcore: room?.hardcore ?? false,
+      daily: !!room?.daily,
     };
     return this.view;
   };

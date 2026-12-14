@@ -11,6 +11,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { BOARD_SIZE, createDailyRun, dailyDate, dailyDef, dailyRngs, type DailyDef } from '../src/shared/daily.ts';
 import { GAME_BY_ID, isGameId, type GameId } from '../src/shared/games.ts';
 import { GLITCHES, glitchText } from '../src/shared/glitch.ts';
 import { getLevel } from '../src/shared/levels.ts';
@@ -22,6 +23,7 @@ import { createRun, startRun, type RunState, type SettleOutcome } from '../src/s
 import { RunRuntime } from '../src/shared/runtime.ts';
 import { EMOTES, MAX_PLAYERS, MIN_PLAYERS, allowEmote, isEmote, splitCost, votesNeeded } from '../src/shared/team.ts';
 import { applyPurchase, computeEffects, consumeStock, purchaseInfo, type ConsumableStock, type OwnedUpgrades } from '../src/shared/upgrades.ts';
+import { createStore } from './leaderboard.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const ROOM_TTL_MS = 30 * 60_000;
@@ -64,9 +66,14 @@ interface Room {
   lastActive: number;
   hardcore: boolean;
   hardcoreBest: number;
+  /** One player's attempt at the daily challenge. */
+  daily: { def: DailyDef; ranked: boolean; saved: boolean } | null;
 }
 
 const rooms = new Map<string, Room>();
+const daily = createStore();
+/** Keeps the draws of the day secret. Set DAILY_SECRET if they should survive a restart (needed with a database). */
+const DAILY_SECRET = process.env.DAILY_SECRET || randomUUID();
 const socketInfo = new WeakMap<WebSocket, { code: string; playerId: string }>();
 
 // ---------------------------------------------------------------- helpers
@@ -129,6 +136,7 @@ function snapshot(room: Room): RoomSnapshot {
     proposal: room.proposal,
     hardcore: room.hardcore,
     hardcoreBest: room.hardcoreBest,
+    daily: room.daily && { def: room.daily.def, ranked: room.daily.ranked },
   };
 }
 
@@ -148,6 +156,7 @@ function award(room: Room, def: QuestDef, base: number) {
 }
 
 function handleQuestEvents(room: Room, events: QuestEvent[]) {
+  if (room.daily) return; // no quests or tokens in the challenge
   for (const e of events) {
     const res = applyQuestEvent(COOP_QUESTS, room.quests, e);
     room.quests = res.states;
@@ -184,8 +193,79 @@ function finishLevel(room: Room) {
     player: '',
     playerName: 'Team',
     kind: 'info',
-    text: run.status === 'won' ? `Level ${run.levelIndex + 1} geschafft!` : run.failReason === 'time' ? 'Die Zeit ist abgelaufen.' : 'Das gemeinsame Guthaben ist aufgebraucht.',
+    text: run.status === 'won' ? `Level ${run.levelIndex + 1} geschafft!` : run.failReason === 'time' ? 'Die Zeit ist abgelaufen.' : room.daily ? 'Dein Guthaben ist aufgebraucht.' : 'Das gemeinsame Guthaben ist aufgebraucht.',
   });
+  void recordDaily(room);
+}
+
+// ---------------------------------------------------------------- daily challenge
+/** Put the result on the leaderboard (once, scored attempts only) and show the player where they stand. */
+async function recordDaily(room: Room) {
+  const { daily: d, run } = room;
+  if (!d || !run || d.saved) return;
+  d.saved = true;
+  const player = room.players[0];
+  try {
+    if (d.ranked) await daily.save(d.def.date, { name: player.name, won: run.status === 'won', balance: run.balance, timeMs: Math.round(run.elapsedMs) });
+    await sendBoard(player.socket, d.def, player.name);
+  } catch (err) {
+    console.error('leaderboard error', err);
+  }
+}
+
+async function sendBoard(ws: WebSocket | null, def: DailyDef, name: string) {
+  if (!ws) return;
+  const [{ entries, total }, { used, own }] = await Promise.all([daily.top(def.date, BOARD_SIZE), daily.find(def.date, name)]);
+  send(ws, { t: 'board', board: { def, top: entries, total, own, used } });
+}
+
+async function startDaily(ws: WebSocket, name: string) {
+  const def = dailyDef(dailyDate(Date.now()));
+  const ranked = await daily.claim(def.date, name);
+  const room = newRoom(ws, name);
+  // Extra attempts get fresh draws: nobody can practise with the real ones.
+  const { rngFor, glitchRng } = ranked ? dailyRngs(def.date, DAILY_SECRET) : { rngFor: undefined, glitchRng: cryptoRng };
+  room.daily = { def, ranked, saved: false };
+  room.levelIndex = def.levelIndex;
+  room.highestLevelIndex = def.levelIndex;
+  room.run = startRun(createDailyRun(def), glitchRng);
+  room.rt = new RunRuntime(room.run, computeEffects({}), def.levelIndex, rngFor, glitchRng);
+  room.runStartedAt = Date.now();
+  room.phase = 'playing';
+  feed(room, { player: '', playerName: 'System', kind: 'info', text: ranked ? 'Tages-Challenge gestartet, dieser Versuch zählt' : 'Tages-Challenge gestartet, außer Konkurrenz' });
+  broadcast(room);
+}
+
+/** Create a room with its first player and tell them their seat. */
+function newRoom(ws: WebSocket, name: string): Room {
+  const code = newCode();
+  const player: Player = { id: randomUUID(), secret: randomUUID(), name, socket: ws, game: null, ready: false, tokens: 0, emotes: [] };
+  const room: Room = {
+    code,
+    phase: 'lobby',
+    hostId: player.id,
+    players: [player],
+    levelIndex: 0,
+    highestLevelIndex: 0,
+    run: null,
+    rt: null,
+    runStartedAt: 0,
+    feed: [],
+    upgrades: {},
+    stock: {},
+    quests: {},
+    summary: null,
+    proposal: null,
+    levelLog: [],
+    lastActive: Date.now(),
+    hardcore: false,
+    hardcoreBest: 0,
+    daily: null,
+  };
+  rooms.set(code, room);
+  socketInfo.set(ws, { code, playerId: player.id });
+  send(ws, { t: 'welcome', code, playerId: player.id, secret: player.secret });
+  return room;
 }
 
 function startLevel(room: Room) {
@@ -293,50 +373,48 @@ function watchRound(room: Room, me: Player, tx: string, done: boolean) {
 }
 
 // ---------------------------------------------------------------- message handling
+const startingDaily = new WeakSet<WebSocket>();
+
 function handle(ws: WebSocket, msg: ClientMsg) {
   const info = socketInfo.get(ws);
   const room = info ? rooms.get(info.code) : undefined;
   const me = room?.players.find((p) => p.id === info?.playerId);
 
-  if ((msg.t === 'create' || msg.t === 'join' || msg.t === 'rejoin') && msg.v !== PROTOCOL_VERSION) {
+  if ((msg.t === 'create' || msg.t === 'join' || msg.t === 'rejoin' || msg.t === 'daily' || msg.t === 'board') && msg.v !== PROTOCOL_VERSION) {
     return send(ws, { t: 'error', message: 'Website und Spielserver haben verschiedene Versionen. Lade die Seite neu – hilft das nicht, muss der Server aktualisiert werden.', fatal: true });
   }
 
   switch (msg.t) {
     case 'create': {
-      const code = newCode();
-      const player: Player = { id: randomUUID(), secret: randomUUID(), name: cleanName(msg.name), socket: ws, game: null, ready: false, tokens: 0, emotes: [] };
-      const r: Room = {
-        code,
-        phase: 'lobby',
-        hostId: player.id,
-        players: [player],
-        levelIndex: 0,
-        highestLevelIndex: 0,
-        run: null,
-        rt: null,
-        runStartedAt: 0,
-        feed: [],
-        upgrades: {},
-        stock: {},
-        quests: {},
-        summary: null,
-        proposal: null,
-        levelLog: [],
-        lastActive: Date.now(),
-        hardcore: false,
-        hardcoreBest: 0,
-      };
-      rooms.set(code, r);
-      socketInfo.set(ws, { code, playerId: player.id });
-      send(ws, { t: 'welcome', code, playerId: player.id, secret: player.secret });
-      feed(r, { player: player.id, playerName: player.name, kind: 'info', text: `${player.name} hat den Raum erstellt` });
+      if (me) return send(ws, { t: 'error', message: 'Du bist schon in einem Raum.' });
+      const r = newRoom(ws, cleanName(msg.name));
+      const { id, name } = r.players[0];
+      feed(r, { player: id, playerName: name, kind: 'info', text: `${name} hat den Raum erstellt` });
       broadcast(r);
+      return;
+    }
+    case 'board':
+    case 'daily': {
+      const given = typeof msg.name === 'string' ? cleanName(msg.name) : '';
+      if (msg.t === 'board') {
+        sendBoard(ws, dailyDef(dailyDate(Date.now())), given).catch((err) => console.error('leaderboard error', err));
+        return;
+      }
+      if (me || startingDaily.has(ws)) return send(ws, { t: 'error', message: 'Du bist schon in einem Raum.' });
+      if (!String(msg.name ?? '').trim()) return send(ws, { t: 'error', message: 'Gib zuerst deinen Namen ein.' });
+      startingDaily.add(ws);
+      startDaily(ws, given)
+        .catch((err) => {
+          console.error('daily error', err);
+          send(ws, { t: 'error', message: 'Die Tages-Challenge konnte nicht gestartet werden.' });
+        })
+        .finally(() => startingDaily.delete(ws));
       return;
     }
     case 'join': {
       const r = rooms.get(String(msg.code).toUpperCase());
-      if (!r) return send(ws, { t: 'error', message: 'Raum nicht gefunden. Prüfe den Einladungscode.' });
+      if (!r || r.daily) return send(ws, { t: 'error', message: 'Raum nicht gefunden. Prüfe den Einladungscode.' });
+      if (me) return send(ws, { t: 'error', message: 'Du bist schon in einem Raum.' });
       // Same name, connection gone (tab closed, phone restarted): give them their seat and tokens back.
       const name = cleanName(msg.name);
       const gone = r.players.find((p) => !p.socket && p.name.toLowerCase() === name.toLowerCase());
@@ -371,6 +449,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       send(ws, { t: 'welcome', code: r.code, playerId: p.id, secret: p.secret });
       feed(r, { player: p.id, playerName: p.name, kind: 'info', text: `${p.name} ist wieder verbunden` });
       broadcast(r);
+      if (r.daily && r.phase === 'summary') sendBoard(ws, r.daily.def, p.name).catch((err) => console.error('leaderboard error', err));
       return;
     }
   }
@@ -380,6 +459,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
   switch (msg.t) {
     case 'leave': {
       closeRounds(room, me);
+      if (room.daily) void recordDaily(room); // giving up: the balance so far counts
       room.players = room.players.filter((p) => p.id !== me.id);
       socketInfo.delete(ws);
       if (room.players.length === 0) {
@@ -477,7 +557,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       return;
     }
     case 'continue': {
-      if (room.phase !== 'summary' || !room.summary) return;
+      if (room.phase !== 'summary' || !room.summary || room.daily) return;
       if (room.summary.won) {
         room.levelIndex = room.summary.levelIndex + 1;
         room.highestLevelIndex = Math.max(room.highestLevelIndex, room.levelIndex);

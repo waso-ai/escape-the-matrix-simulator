@@ -16,7 +16,7 @@ import { computeEffects } from '../shared/upgrades';
 import { formatCoins } from '../systems/EconomySystem';
 import { ShopHero } from './SoloShop';
 
-function ErrorBar() {
+export function ErrorBar() {
   const remote = useRemote();
   if (!remote.error) return null;
   return (

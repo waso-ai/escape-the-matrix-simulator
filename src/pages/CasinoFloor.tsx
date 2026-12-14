@@ -25,7 +25,7 @@ const VIEW_KEY = 'escape-matrix:floor-view';
 /** The level hub: timer, goal and the walkable casino floor (with the partner's avatar in co-op). */
 export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
   const { view } = useCasino();
-  const coop = view.mode === 'multi';
+  const coop = view.mode === 'multi' && !view.daily;
   // Partner positions arrive on a separate, lightweight channel.
   useSyncExternalStore(remoteSession.subscribePos, remoteSession.getPosVersion);
   const bubbles = useBubbles();
@@ -94,9 +94,9 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
           onClick={onLeave}
           className="group flex items-center gap-2 rounded-xl border border-line bg-white/[0.03] py-2 pl-2.5 pr-4 text-sm max-md:h-11 font-semibold text-muted transition hover:border-gold/40 hover:text-gold-bright"
         >
-          {coop ? <LogOut size={17} /> : <ArrowLeft size={18} />}
-          {coop ? 'Raum verlassen' : 'Hauptmenü'}
-          {!coop && (
+          {view.mode === 'multi' ? <LogOut size={17} /> : <ArrowLeft size={18} />}
+          {coop ? 'Raum verlassen' : view.daily ? 'Challenge beenden' : 'Hauptmenü'}
+          {view.mode === 'single' && (
             <span className="ml-1 flex items-center gap-1 text-xs font-normal text-faint max-sm:hidden">
               <Pause size={12} /> pausiert die Zeit
             </span>

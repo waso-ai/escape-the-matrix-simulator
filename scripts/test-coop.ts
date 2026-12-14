@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
+import type { DailyBoard } from '../src/shared/daily.ts';
 import { PROTOCOL_VERSION, type RoomSnapshot, type ServerMsg } from '../src/shared/protocol.ts';
 import type { RoundAction, RoundInput, RoundView } from '../src/shared/rounds.ts';
 
@@ -18,6 +19,7 @@ class Client {
   errors: string[] = [];
   lastPos: { id: string; x: number; y: number } | null = null;
   emotes: { id: string; e: string }[] = [];
+  board: DailyBoard | null = null;
   raw: string[] = [];
   ended: RoundView[] = [];
   private acks = new Map<string, (r: RoundView | null) => void>();
@@ -36,6 +38,7 @@ class Client {
       if (m.t === 'error') this.errors.push(m.message);
       if (m.t === 'pos') this.lastPos = m;
       if (m.t === 'emote') this.emotes.push(m);
+      if (m.t === 'board') this.board = m.board;
       this.waiters.splice(0).forEach((w) => w());
     });
   }
@@ -494,6 +497,59 @@ b2.ws.close();
   step('Gehen Spieler weg, passt sich das nächste Level an und niemand wartet umsonst');
   [p1, p2].forEach((c) => c.send({ t: 'leave' }));
   [p1, p2, p3, back].forEach((c) => c.ws.close());
+}
+
+// Daily challenge: same draws for everyone, one scored attempt per name, results from the server.
+{
+  const suffix = Math.random().toString(36).slice(2, 7);
+  const [d1, d2, d3, spy] = [new Client(), new Client(), new Client(), new Client()];
+  await Promise.all([d1, d2, d3, spy].map((c) => c.open()));
+  d1.send({ t: 'board', name: `Tag1${suffix}` });
+  await d1.until((c) => !!c.board);
+  const def = d1.board!.def;
+  assert.equal(d1.board!.used, false);
+  const before = d1.board!.total;
+  d1.send({ t: 'daily', name: `Tag1${suffix}` });
+  d2.send({ t: 'daily', name: `Tag2${suffix}` });
+  for (const c of [d1, d2]) await c.until((x) => x.room?.phase === 'playing');
+  assert.equal(d1.room!.daily!.ranked, true);
+  assert.equal(d1.room!.run!.balance, def.startCapital);
+  assert.equal(d1.room!.run!.target, def.target);
+  assert.equal(d1.room!.run!.timeLimitMs, def.timeLimitMs);
+  const draws = async (c: Client, games: RoundInput[]) => {
+    const out: Record<string, string[]> = {};
+    for (const [i, input] of games.entries()) {
+      const r = await c.play(`dd${i}`, input, def.minBet);
+      assert.ok(r);
+      (out[input.game] ??= []).push(JSON.stringify(r.data));
+      c.send({ t: 'finish', tx: `dd${i}` });
+    }
+    return out;
+  };
+  const slot: RoundInput = { game: 'slots' };
+  assert.deepEqual(await draws(d1, [COIN, COIN, slot, COIN, slot, COIN]), await draws(d2, [slot, COIN, slot, COIN, COIN, COIN]));
+  step('Tages-Challenge: gleiche Werte und gleicher Zufall für zwei verschiedene Spieler');
+
+  spy.send({ t: 'join', code: d1.code, name: 'Spion' });
+  await spy.until((c) => c.errors.some((e) => e.includes('nicht gefunden')));
+  assert.equal(d1.room!.players[0].tokens, 0);
+  d1.send({ t: 'leave' });
+  await new Promise((r) => setTimeout(r, 100));
+  d3.send({ t: 'daily', name: `TAG1${suffix}` });
+  await d3.until((c) => !!c.room);
+  assert.equal(d3.room!.daily!.ranked, false, 'the same name can not score twice');
+  while (d2.room!.phase === 'playing') await playOut(d2, true);
+  await d2.until((c) => c.board?.own?.entry.name === `Tag2${suffix}`);
+  assert.equal(d2.board!.own!.entry.balance, d2.room!.summary!.balance);
+  assert.equal(d2.board!.own!.entry.won, d2.room!.summary!.won);
+  assert.equal(d2.board!.total, before + 2);
+  d3.send({ t: 'leave' });
+  spy.send({ t: 'board', name: `Tag1${suffix}` });
+  await spy.until((c) => !!c.board);
+  assert.equal(spy.board!.used, true);
+  assert.equal(spy.board!.total, before + 2, 'the unscored attempt is not listed');
+  step('Rangliste: Ergebnis kommt vom Server, zweiter Versuch außer Konkurrenz, Raum nicht betretbar');
+  [d1, d2, d3, spy].forEach((c) => c.ws.close());
 }
 
 // Old page versions get a clear message instead of strange errors.

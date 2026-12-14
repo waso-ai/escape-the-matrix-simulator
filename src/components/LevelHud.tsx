@@ -36,7 +36,7 @@ export function LevelHud() {
         <LevelBadge level={level} size={56} />
         <div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-muted">
-            Level {level.id} · {view.mode === 'multi' ? 'Koop' : 'Solo'}
+            Level {level.id} · {view.daily ? 'Tages-Challenge' : view.mode === 'multi' ? 'Koop' : 'Solo'}
             {view.hardcore && <RedPillBadge />}
           </div>
           <div className="font-display text-2xl font-black" style={{ color: 'var(--level-accent)' }}>
@@ -49,7 +49,7 @@ export function LevelHud() {
       </div>
       <div className="relative">
         <div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-[0.18em] text-muted">
-          <Target size={13} /> {view.mode === 'multi' ? 'Gemeinsames Ziel' : 'Ziel'}: <span className="font-mono text-text">{formatCoins(run.target)}</span>
+          <Target size={13} /> {view.mode === 'multi' && !view.daily ? 'Gemeinsames Ziel' : 'Ziel'}: <span className="font-mono text-text">{formatCoins(run.target)}</span>
         </div>
         <LevelProgress balance={run.balance} startCapital={run.startCapital} target={run.target} />
       </div>

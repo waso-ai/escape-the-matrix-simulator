@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { BarChart3, Check, Clock, Dices, Lock, Mountain, Play, ScrollText, ShoppingBag, Users, type LucideIcon } from 'lucide-react';
+import { BarChart3, CalendarDays, Check, Clock, Dices, Lock, Mountain, Play, ScrollText, ShoppingBag, Users, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../components/Button';
 import { GameCard } from '../components/GameCard';
@@ -20,6 +20,7 @@ interface Props {
   onStartSolo: () => void;
   onShop: () => void;
   onCoop: () => void;
+  onDaily: () => void;
 }
 
 type Tab = 'quests' | 'ladder' | 'games' | 'stats';
@@ -41,7 +42,7 @@ function readTab(): Tab {
   return 'quests';
 }
 
-export function MainMenu({ onStartSolo, onShop, onCoop }: Props) {
+export function MainMenu({ onStartSolo, onShop, onCoop, onDaily }: Props) {
   const solo = useSolo();
   const profile = solo.getProfile();
   const level = getLevel(profile.levelIndex);
@@ -114,13 +115,19 @@ export function MainMenu({ onStartSolo, onShop, onCoop }: Props) {
           </div>
         </motion.div>
 
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.06 }}
-          className="relative flex flex-col overflow-hidden rounded-[28px] border border-[#5ee1ff]/25 bg-[linear-gradient(160deg,rgb(94_225_255/0.08),rgb(10_9_15/0.6))] p-5 sm:p-8"
-        >
-          <CoopCard onCoop={onCoop} />
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.06 }} className="flex flex-col gap-4 lg:gap-5">
+          <div className="relative flex flex-1 flex-col overflow-hidden rounded-[28px] border border-[#5ee1ff]/25 bg-[linear-gradient(160deg,rgb(94_225_255/0.08),rgb(10_9_15/0.6))] p-5 sm:p-7">
+            <CoopCard onCoop={onCoop} />
+          </div>
+          <div className="relative flex flex-1 flex-col overflow-hidden rounded-[28px] border border-[#3dff8b]/25 bg-[linear-gradient(160deg,rgb(61_255_139/0.07),rgb(10_9_15/0.6))] p-5 sm:p-7">
+            <h2 className="font-display text-2xl font-black text-text">Tages-Challenge</h2>
+            <p className="mt-2 text-sm text-muted">Ein Level, ein Versuch, für alle derselbe Zufall. Wie weit kommst du in der Rangliste?</p>
+            <div className="mt-auto pt-4">
+              <Button size="lg" className="w-full !border-[#3dff8b]/40 !text-[#c4ffd9]" onClick={onDaily}>
+                <CalendarDays size={18} /> Challenge von heute
+              </Button>
+            </div>
+          </div>
         </motion.div>
       </section>
 
@@ -161,9 +168,9 @@ function CoopCard({ onCoop }: { onCoop: () => void }) {
   return (
     <>
       <div className="pointer-events-none absolute -bottom-20 -right-16 h-64 w-64 rounded-full bg-[#5ee1ff] opacity-15 blur-3xl" />
-      <h2 className="font-display text-2xl font-black text-text sm:text-3xl">Gemeinsam ans Ziel</h2>
+      <h2 className="font-display text-2xl font-black text-text">Gemeinsam ans Ziel</h2>
       <p className="mt-2 text-sm text-muted max-sm:hidden">
-        Ein gemeinsamer Kontostand, ein gemeinsames Ziel: Jeder spielt an seinem Tisch, Quests und Upgrades teilt ihr euch. Raum erstellen, Code verschicken, loslegen.
+        Zu zweit bis zu viert mit einem gemeinsamen Konto. Raum erstellen, Link verschicken, loslegen.
       </p>
       <div className="mt-auto pt-4 sm:pt-6">
         <Button size="lg" className="w-full !border-[#5ee1ff]/50 !text-[#c9f6ff]" onClick={onCoop}>
