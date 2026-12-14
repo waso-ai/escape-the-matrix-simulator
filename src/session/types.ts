@@ -9,7 +9,7 @@ export interface FeedItem {
   ts: number;
   player: string;
   playerName: string;
-  kind: 'win' | 'lose' | 'push' | 'info' | 'quest' | 'bonus';
+  kind: 'win' | 'lose' | 'push' | 'info' | 'quest' | 'bonus' | 'chat';
   text: string;
   amount?: number;
   balance?: number;

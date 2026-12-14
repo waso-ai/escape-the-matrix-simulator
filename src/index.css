@@ -176,7 +176,7 @@ body {
 /* Short picture disturbance when a glitch starts or the level changes. */
 .glitch-flash {
   animation: glitch-flash 0.55s steps(1) forwards;
-  background: repeating-linear-gradient(0deg, rgb(61 255 139 / 0.14) 0 2px, transparent 2px 5px);
+  background: repeating-linear-gradient(0deg, rgb(61 255 139 / 0.08) 0 2px, transparent 2px 5px);
   mix-blend-mode: screen;
 }
 .glitch-flash::before,
@@ -185,7 +185,7 @@ body {
   position: absolute;
   inset-inline: 0;
   height: 7%;
-  background: rgb(61 255 139 / 0.28);
+  background: rgb(61 255 139 / 0.16);
 }
 .glitch-flash::before {
   top: 22%;
@@ -193,7 +193,7 @@ body {
 .glitch-flash::after {
   top: 64%;
   height: 3%;
-  background: rgb(255 77 141 / 0.3);
+  background: rgb(255 77 141 / 0.16);
 }
 @keyframes glitch-flash {
   0% {

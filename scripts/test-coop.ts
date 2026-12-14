@@ -17,6 +17,7 @@ class Client {
   code = '';
   errors: string[] = [];
   lastPos: { id: string; x: number; y: number } | null = null;
+  emotes: { id: string; e: string }[] = [];
   raw: string[] = [];
   ended: RoundView[] = [];
   private acks = new Map<string, (r: RoundView | null) => void>();
@@ -34,6 +35,7 @@ class Client {
       if (m.t === 'round') this.ended.push(m.round);
       if (m.t === 'error') this.errors.push(m.message);
       if (m.t === 'pos') this.lastPos = m;
+      if (m.t === 'emote') this.emotes.push(m);
       this.waiters.splice(0).forEach((w) => w());
     });
   }
@@ -410,6 +412,88 @@ b2.ws.close();
     c.send({ t: 'leave' });
     c.ws.close();
   });
+}
+
+// Four players: lobby, scaled level, quick chat, majority votes, taking a seat back.
+{
+  const team = [new Client(), new Client(), new Client(), new Client()];
+  const [p1, p2, p3, p4] = team;
+  const extra = new Client();
+  await Promise.all([...team, extra].map((c) => c.open()));
+  p1.send({ t: 'create', name: 'Eins' });
+  await p1.until((c) => !!c.room);
+  for (const [i, c] of [p2, p3, p4].entries()) {
+    c.send({ t: 'join', code: p1.code, name: ['Zwei', 'Drei', 'Vier'][i] });
+    await c.until((x) => x.room?.players.length === i + 2);
+  }
+  extra.send({ t: 'join', code: p1.code, name: 'Fünf' });
+  await extra.until((c) => c.errors.some((e) => e.includes('voll')));
+  extra.ws.close();
+  [p1, p2, p3].forEach((c) => c.send({ t: 'ready', ready: true }));
+  await p4.until((c) => c.room!.players.filter((p) => p.ready).length === 3);
+  assert.equal(p4.room!.phase, 'lobby');
+  p4.send({ t: 'ready', ready: true });
+  for (const c of team) await c.until((x) => x.room!.phase === 'playing');
+  assert.equal(p3.room!.run!.balance, 200);
+  assert.equal(p3.room!.run!.target, 600);
+  step('Vier Spieler: Raum voll ab dem fünften, Start erst wenn alle bereit sind, 200 → 600 Coins');
+
+  p2.send({ t: 'emote', e: 'roulette' });
+  await p4.until((c) => c.emotes.some((x) => x.id === p2.id && x.e === 'roulette'));
+  await p1.until((c) => c.room!.feed.some((f) => f.kind === 'chat' && f.text === 'Zwei: Ich geh zum Roulette'));
+  for (let i = 0; i < 20; i++) p2.send({ t: 'emote', e: 'nice' });
+  p2.send({ t: 'emote', e: 'Freitext' });
+  p3.send({ t: 'emote', e: 'help' });
+  await p4.until((c) => c.emotes.some((x) => x.id === p3.id));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(p4.emotes.length, 2, 'spam and free text never reach the others');
+  step('Schnellchat kommt bei allen an, Spam und Freitext werden verworfen');
+
+  await winLevel(team);
+  await toShop(team);
+  const sum = () => p1.room!.players.reduce((a, p) => a + p.tokens, 0);
+  const tokens0 = sum();
+  p1.send({ t: 'propose', key: 'line:time' });
+  await p4.until((c) => !!c.room!.proposal);
+  assert.equal(p4.room!.proposal!.needed, 3);
+  p2.send({ t: 'respond', accept: true });
+  await p1.until((c) => c.room!.proposal!.approvals.length === 2);
+  assert.equal(p1.room!.upgrades.time ?? 0, 0, 'two of four is not a majority');
+  p3.send({ t: 'respond', accept: true });
+  await p1.until((c) => c.room!.upgrades.time === 1);
+  assert.equal(tokens0 - sum(), 5);
+  p1.send({ t: 'propose', key: 'line:time' });
+  await p1.until((c) => c.errors.length > 0 || !!c.room!.proposal);
+  if (p1.room!.proposal) {
+    p3.send({ t: 'respond', accept: false });
+    p4.send({ t: 'respond', accept: false });
+    await p1.until((c) => !c.room!.proposal);
+  }
+  assert.equal(p1.room!.upgrades.time, 1);
+  step('Shop: Kauf mit 3 von 4 Stimmen, abgelehnt sobald keine Mehrheit mehr möglich ist');
+
+  // Vier closes the tab and comes back through the invite link.
+  const seat = p4.room!.players.find((p) => p.id === p4.id)!.tokens;
+  p4.ws.close();
+  await p1.until((c) => c.room!.players.some((p) => !p.connected));
+  const back = new Client();
+  await back.open();
+  back.send({ t: 'join', code: p1.code, name: 'vier' });
+  await back.until((c) => !!c.room && c.room.players.length === 4 && c.room.players.every((p) => p.connected));
+  assert.equal(back.room!.players.find((p) => p.id === back.id)!.tokens, seat);
+  step('Wer den Tab schließt, bekommt mit demselben Namen seinen Platz samt Tokens zurück');
+
+  // Two leave, the others are already ready → the level starts with the numbers for two.
+  p1.send({ t: 'ready', ready: true });
+  p2.send({ t: 'ready', ready: true });
+  p3.send({ t: 'leave' });
+  back.send({ t: 'leave' });
+  await p1.until((c) => c.room!.phase === 'playing');
+  assert.equal(p1.room!.run!.startCapital, 250);
+  assert.equal(p1.room!.players.length, 2);
+  step('Gehen Spieler weg, passt sich das nächste Level an und niemand wartet umsonst');
+  [p1, p2].forEach((c) => c.send({ t: 'leave' }));
+  [p1, p2, p3, back].forEach((c) => c.ws.close());
 }
 
 // Old page versions get a clear message instead of strange errors.

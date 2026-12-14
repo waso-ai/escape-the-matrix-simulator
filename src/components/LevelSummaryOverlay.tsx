@@ -4,6 +4,7 @@ import { useEffect, useMemo, type ReactNode } from 'react';
 import type { LevelSummary } from '../session/types';
 import { GAME_META } from '../shared/games';
 import { getLevel } from '../shared/levels';
+import { getTeamLevel } from '../shared/team';
 import { formatCoins } from '../systems/EconomySystem';
 import { Button } from './Button';
 import { CoinIcon } from './CoinIcon';
@@ -17,13 +18,15 @@ interface Props {
   primary: { label: string; onClick: () => void; disabled?: boolean };
   secondary?: { label: string; onClick: () => void };
   note?: ReactNode;
+  /** Players in the room (co-op): the next level's numbers depend on it. */
+  players?: number;
 }
 
 /** Level result: celebratory sequence on success, clear breakdown on failure. */
-export function LevelSummaryOverlay({ summary, primary, secondary, note }: Props) {
+export function LevelSummaryOverlay({ summary, primary, secondary, note, players = 1 }: Props) {
   const won = summary?.won ?? false;
   const level = summary ? getLevel(summary.levelIndex) : null;
-  const next = summary ? getLevel(summary.levelIndex + 1) : null;
+  const next = summary ? getTeamLevel(summary.levelIndex + 1, players) : null;
   const newGames = summary && won ? GAME_META.filter((g) => g.unlockLevel === summary.levelIndex + 1) : [];
 
   const coins = useMemo(
@@ -169,8 +172,8 @@ export function LevelSummaryOverlay({ summary, primary, secondary, note }: Props
               >
                 <Skull size={26} className="shrink-0 text-lose" />
                 <div className="text-sm">
-                  <div className="font-display text-base font-black text-lose">Rote Pille: Du wachst bei Level 1 auf</div>
-                  <div className="text-muted">Der Run beginnt von vorne, Spiele werden neu freigeschaltet. Tokens und Upgrades bleiben dir.</div>
+                  <div className="font-display text-base font-black text-lose">Rote Pille: {players > 1 ? 'Ihr wacht' : 'Du wachst'} bei Level 1 auf</div>
+                  <div className="text-muted">Der Run beginnt von vorne, Spiele werden neu freigeschaltet. Tokens und Upgrades bleiben.</div>
                 </div>
               </motion.div>
             )}

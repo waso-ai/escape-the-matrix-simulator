@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Pause } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CodeRain } from './components/CodeRain';
+import { QuickChat } from './components/Emotes';
 import { GlitchFlash } from './components/GlitchStrip';
 import { LevelSummaryOverlay } from './components/LevelSummaryOverlay';
 import { Navbar } from './components/Navbar';
@@ -21,6 +22,7 @@ import { remoteSession } from './session/RemoteSession';
 import { singleStore } from './session/SingleStore';
 import type { GameId } from './shared/games';
 import { ESCAPE_LEVEL_INDEX, getLevel } from './shared/levels';
+import { inviteCode } from './shared/team';
 import { rainOpacity } from './world/cracks';
 
 type Screen = 'menu' | 'floor' | 'game' | 'shop' | 'coop';
@@ -49,7 +51,12 @@ export default function App() {
   const profile = solo.getProfile();
 
   // Screen and open game survive a page reload (per browser tab).
-  const [screen, setScreen] = useState<Screen>(() => (remoteSession.identity ? 'coop' : (readNav().screen ?? 'menu')));
+  // An invite link goes straight to the join dialog.
+  const [invited] = useState(() => inviteCode(window.location.search));
+  const [screen, setScreen] = useState<Screen>(() => (remoteSession.identity || invited ? 'coop' : (readNav().screen ?? 'menu')));
+  useEffect(() => {
+    if (invited) window.history.replaceState(null, '', window.location.pathname); // clean address bar
+  }, [invited]);
   const [gameId, setGameId] = useState<GameId | null>(() => readNav().gameId ?? null);
   useEffect(() => {
     try {
@@ -168,7 +175,7 @@ export default function App() {
       pageKey = 'coop-floor';
     }
   } else if (screen === 'coop') {
-    page = <CoopLobby onBack={() => setScreen('menu')} />;
+    page = <CoopLobby invited={invited} onBack={() => setScreen('menu')} />;
     pageKey = 'coop-lobby';
   } else if (screen === 'shop') {
     page = <SoloShop onStart={startSolo} onBack={() => setScreen('menu')} />;
@@ -236,6 +243,8 @@ export default function App() {
           )}
         </AnimatePresence>
 
+        {inCoop && <QuickChat />}
+
         {/* Solo result */}
         {!inCoop && (
           <LevelSummaryOverlay
@@ -281,7 +290,8 @@ export default function App() {
                 remote.continueFromSummary();
               },
             }}
-            note="Beide Spieler sehen dieses Ergebnis. Tokens aus gemeinsamen Quests haben beide erhalten."
+            players={room.players.filter((p) => p.connected).length}
+            note="Tokens aus gemeinsamen Quests haben alle im Raum erhalten."
           />
         )}
 

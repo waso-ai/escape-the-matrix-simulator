@@ -13,6 +13,7 @@ import { seededRng } from '../src/shared/rng.ts';
 import { abandonRound, actRound, autoResolve, autoResolveAt, parseInput, startRound, viewRound, type RoundInput } from '../src/shared/rounds.ts';
 import { RunRuntime } from '../src/shared/runtime.ts';
 import { GLITCHES, GLITCH_CONFIG, GLITCH_KINDS, drawGlitch, glitchBonus, projectElapsed, type ActiveGlitch, type GlitchKind } from '../src/shared/glitch.ts';
+import { EMOTE_LIMIT, allowEmote, getTeamLevel, inviteCode, inviteLink, isEmote, splitCost, teamFactors, votesNeeded } from '../src/shared/team.ts';
 import { multiplierAt } from '../src/shared/logic/crash.ts';
 import { SPAWN, TABLES, findPath, frontSpot, isFree, moveWithCollision, nearbyTable } from '../src/world/layout.ts';
 
@@ -507,6 +508,62 @@ test('Rote Pille: 50 % mehr Tokens, zusätzlich zum Quest Hunter', () => {
   assert.equal(rewardWithBonus(10, tokenPct(noFx, false)), 10);
   assert.equal(rewardWithBonus(10, tokenPct(noFx, true)), 10 + RED_PILL_TOKEN_PCT / 10);
   assert.equal(rewardWithBonus(10, tokenPct(computeEffects({ hunter: 1 }), true)), 18);
+});
+
+test('Koop: Startkapital und Ziel wachsen mit der Spielerzahl', () => {
+  for (let i = 0; i < 8; i++) {
+    assert.deepEqual(getTeamLevel(i, 1), getLevel(i));
+    assert.deepEqual(getTeamLevel(i, 2), getLevel(i), 'two players play the normal numbers');
+    const [two, three, four] = [2, 3, 4].map((n) => getTeamLevel(i, n));
+    assert.ok(two.startCapital < three.startCapital && three.startCapital < four.startCapital);
+    const ratio = (l: typeof two) => l.target / l.startCapital;
+    assert.ok(ratio(two) < ratio(three) && ratio(three) < ratio(four), 'bigger teams have to multiply a bit more');
+    assert.ok(ratio(four) / ratio(two) < 1.25);
+    assert.equal(four.startCapital % 5 + (four.target % 5), 0);
+  }
+  assert.deepEqual([getTeamLevel(0, 3).startCapital, getTeamLevel(0, 3).target], [150, 415]);
+  assert.deepEqual([getTeamLevel(0, 4).startCapital, getTeamLevel(0, 4).target], [200, 600]);
+  assert.deepEqual(teamFactors(9), teamFactors(4));
+  assert.equal(createRun(0, noFx, () => 0, 4).balance, 200);
+});
+
+test('Koop: Mehrheit für Käufe, Kosten werden fair geteilt', () => {
+  assert.deepEqual([1, 2, 3, 4].map(votesNeeded), [1, 2, 2, 3]);
+  assert.deepEqual(splitCost(5, [10, 10]), [3, 2]);
+  assert.deepEqual(splitCost(10, [10, 10, 0]), [5, 5, 0], 'late joiner without tokens');
+  assert.deepEqual(splitCost(12, [2, 20, 20, 1]), [2, 5, 4, 1]);
+  assert.equal(splitCost(30, [10, 10]), null);
+  for (let i = 0; i < 300; i++) {
+    const tokens = Array.from({ length: 2 + (i % 3) }, (_, k) => (i * 7 + k * 13) % 23);
+    const cost = 1 + (i % 40);
+    const s = splitCost(cost, tokens);
+    if (!s) assert.ok(tokens.reduce((a, b) => a + b, 0) < cost);
+    else assert.ok(s.reduce((a, b) => a + b, 0) === cost && s.every((x, k) => x >= 0 && x <= tokens[k]));
+  }
+});
+
+test('Schnellchat: nur feste Sprüche, begrenzte Anzahl', () => {
+  assert.ok(isEmote('nice'));
+  assert.ok(!isEmote('toString') && !isEmote('Hallo') && !isEmote(null));
+  let h: number[] = [];
+  let sent = 0;
+  for (let t = 0; t < EMOTE_LIMIT.windowMs; t += 100) {
+    const next = allowEmote(h, t);
+    if (next) {
+      h = next;
+      sent++;
+    }
+  }
+  assert.equal(sent, EMOTE_LIMIT.count);
+  assert.ok(allowEmote(h, EMOTE_LIMIT.windowMs * 2));
+});
+
+test('Einladungslink: Code rein, derselbe Code raus, Unsinn wird ignoriert', () => {
+  const link = inviteLink('https://escape-the-matrix-simulator.vercel.app', 'C7PQA');
+  assert.equal(link, 'https://escape-the-matrix-simulator.vercel.app/?raum=C7PQA');
+  assert.equal(inviteCode(link.slice(link.indexOf('?'))), 'C7PQA');
+  assert.equal(inviteCode('?raum=c7pqa&x=1'), 'C7PQA');
+  for (const bad of ['', '?raum=', '?raum=ABC', '?raum=<b>xx', '?code=C7PQA']) assert.equal(inviteCode(bad), null);
 });
 
 console.log(`\n${passed} Tests bestanden`);

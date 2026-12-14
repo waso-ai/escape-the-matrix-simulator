@@ -6,12 +6,13 @@ import { formatClock } from '../components/TimerDisplay';
 import { TokenIcon } from '../components/TokenIcon';
 import { UpgradeShop } from '../components/UpgradeShop';
 import { useSolo } from '../hooks/useCasino';
-import { getLevel, LEVEL_TIME_MS } from '../shared/levels';
+import { LEVEL_TIME_MS } from '../shared/levels';
+import { getTeamLevel } from '../shared/team';
 import { computeEffects } from '../shared/upgrades';
 import { formatCoins } from '../systems/EconomySystem';
 
-export function ShopHero({ levelIndex, tokens, effects }: { levelIndex: number; tokens: React.ReactNode; effects: ReturnType<typeof computeEffects> }) {
-  const level = getLevel(levelIndex);
+export function ShopHero({ levelIndex, tokens, effects, players = 1 }: { levelIndex: number; players?: number; tokens: React.ReactNode; effects: ReturnType<typeof computeEffects> }) {
+  const level = getTeamLevel(levelIndex, players);
   return (
     <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="gold-border relative overflow-hidden rounded-[28px] p-5 sm:p-8">
       <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#a67cff] opacity-20 blur-3xl" />

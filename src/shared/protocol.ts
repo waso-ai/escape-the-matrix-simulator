@@ -3,6 +3,7 @@ import type { GameId } from './games.ts';
 import type { QuestDef, QuestStates } from './quests.ts';
 import type { RoundAction, RoundInput, RoundView } from './rounds.ts';
 import type { RunState } from './run.ts';
+import type { EmoteId } from './team.ts';
 import type { ConsumableStock, OwnedUpgrades } from './upgrades.ts';
 
 export type RoomPhase = 'lobby' | 'playing' | 'summary' | 'shop';
@@ -23,7 +24,7 @@ export interface NetFeedItem {
   ts: number;
   player: string;
   playerName: string;
-  kind: 'win' | 'lose' | 'push' | 'info' | 'quest' | 'bonus';
+  kind: 'win' | 'lose' | 'push' | 'info' | 'quest' | 'bonus' | 'chat';
   text: string;
   amount?: number;
   balance?: number;
@@ -51,6 +52,9 @@ export interface NetProposal {
   cost: number;
   by: string;
   approvals: string[];
+  rejections: string[];
+  /** Yes votes needed right now (majority of the connected players). */
+  needed: number;
 }
 
 export interface RoomSnapshot {
@@ -90,6 +94,8 @@ export type ClientMsg =
   | { t: 'propose'; key: string }
   | { t: 'respond'; accept: boolean }
   | { t: 'pos'; x: number; y: number }
+  /** Quick chat: only the fixed messages from team.ts. */
+  | { t: 'emote'; e: EmoteId }
   | { t: 'hardcore'; on: boolean };
 
 export type ServerMsg =
@@ -100,6 +106,7 @@ export type ServerMsg =
   | { t: 'round'; round: RoundView }
   /** Lightweight avatar movement relay (no full snapshot). */
   | { t: 'pos'; id: string; x: number; y: number }
+  | { t: 'emote'; id: string; e: EmoteId }
   | { t: 'error'; message: string; fatal?: boolean };
 
 export const WS_PATH = '/ws';

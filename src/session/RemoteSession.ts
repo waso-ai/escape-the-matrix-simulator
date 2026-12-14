@@ -4,6 +4,7 @@ import { getLevel } from '../shared/levels';
 import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
 import { PROTOCOL_VERSION, WS_PATH, type ClientMsg, type RoomSnapshot, type ServerMsg } from '../shared/protocol';
 import { createRun, timeLeftMs, type RunState } from '../shared/run';
+import type { EmoteId } from '../shared/team';
 import { computeEffects } from '../shared/upgrades';
 import { newTxId, type CasinoSession, type CasinoView } from './types';
 
@@ -104,6 +105,34 @@ class RemoteSession implements CasinoSession {
     if (this.room && this.ws?.readyState === WebSocket.OPEN) this.raw({ t: 'pos', x, y });
   }
 
+  // ---------- quick chat ----------
+  private bubbles: Record<string, EmoteId> = {};
+  private bubbleTimers = new Map<string, number>();
+  private emoteListeners = new Set<() => void>();
+  subscribeEmotes = (l: () => void) => {
+    this.emoteListeners.add(l);
+    return () => this.emoteListeners.delete(l);
+  };
+  getBubbles = () => this.bubbles;
+  sendEmote(e: EmoteId) {
+    if (this.room && this.ws?.readyState === WebSocket.OPEN) this.raw({ t: 'emote', e });
+  }
+  private showBubble(id: string, e: EmoteId) {
+    const set = (b: Record<string, EmoteId>) => {
+      this.bubbles = b;
+      this.emoteListeners.forEach((l) => l());
+    };
+    set({ ...this.bubbles, [id]: e });
+    window.clearTimeout(this.bubbleTimers.get(id));
+    this.bubbleTimers.set(
+      id,
+      window.setTimeout(() => {
+        const { [id]: _, ...rest } = this.bubbles;
+        set(rest);
+      }, 4500),
+    );
+  }
+
   private emit() {
     this.version++;
     this.view = null;
@@ -198,6 +227,9 @@ class RemoteSession implements CasinoSession {
         this.positions.set(msg.id, { x: msg.x, y: msg.y });
         this.posVersion++;
         this.posListeners.forEach((l) => l());
+        break;
+      case 'emote':
+        this.showBubble(msg.id, msg.e);
         break;
       case 'ack': {
         const resolve = this.pending.get(msg.req);
@@ -314,7 +346,7 @@ class RemoteSession implements CasinoSession {
     if (this.view) return this.view;
     const room = this.room;
     const levelIndex = room?.levelIndex ?? 0;
-    const run = room?.run ?? createRun(levelIndex, computeEffects(room?.upgrades ?? {}, room?.stock ?? {}), () => 0);
+    const run = room?.run ?? createRun(levelIndex, computeEffects(room?.upgrades ?? {}, room?.stock ?? {}), () => 0, room?.players.filter((p) => p.connected).length ?? 1);
     this.view = {
       mode: 'multi',
       run,

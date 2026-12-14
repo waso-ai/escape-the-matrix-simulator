@@ -8,9 +8,10 @@
  */
 import { GAME_BY_ID, GAME_META, type GameId } from './games.ts';
 import { advanceClock, firstGlitchAt, glitchBonus, isActive, type ActiveGlitch, type GlitchClock } from './glitch.ts';
-import { LEVEL_TIME_MS, getLevel } from './levels.ts';
+import { LEVEL_TIME_MS } from './levels.ts';
 import type { QuestEvent } from './quests.ts';
 import { cryptoRng, type Rng } from './rng.ts';
+import { getTeamLevel } from './team.ts';
 import type { Effects } from './upgrades.ts';
 
 export type RunStatus = 'ready' | 'running' | 'won' | 'failed';
@@ -52,8 +53,8 @@ export interface RunState extends GlitchClock {
   refundedGlitch: number;
 }
 
-export function createRun(levelIndex: number, fx: Effects, rand: () => number): RunState {
-  const level = getLevel(levelIndex);
+export function createRun(levelIndex: number, fx: Effects, rand: () => number, players = 1): RunState {
+  const level = getTeamLevel(levelIndex, players);
   const boosted = Math.floor(level.startCapital * (1 + fx.startBonusPct / 100));
   const lucky = fx.luckyMaxPct > 0 ? Math.floor(level.startCapital * ((fx.luckyMaxPct / 3 + rand() * (fx.luckyMaxPct * (2 / 3))) / 100)) : 0;
   const start = boosted + lucky;

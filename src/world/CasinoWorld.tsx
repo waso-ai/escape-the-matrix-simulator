@@ -2,8 +2,10 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Lock } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { branchPath, crack, crackCount } from './cracks';
+import { Bubble } from '../components/Emotes';
 import { GAMES, type GameDefinition } from '../data/games';
 import type { GameId } from '../shared/games';
+import type { EmoteId } from '../shared/team';
 import { getLevel } from '../shared/levels';
 import { useIsPhone, useIsTouch } from '../hooks/useMedia';
 import { sfx } from '../systems/SoundSystem';
@@ -35,6 +37,8 @@ export interface OtherAvatar {
   x: number;
   y: number;
   game: GameId | null;
+  /** Quick-chat message shown right now. */
+  emote?: EmoteId;
 }
 
 interface Props {
@@ -415,6 +419,11 @@ export function CasinoWorld({ levelIndex, highestLevelIndex, newGames, playerNam
               className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 transition-[left,top] duration-150 ease-linear"
               style={{ left: pct(at.x, WORLD_W), top: pct(at.y, WORLD_H), width: avatarWidth, aspectRatio: '1' }}
             >
+              {o.emote && (
+                <div className="absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2">
+                  <Bubble key={o.emote} emote={o.emote} small />
+                </div>
+              )}
               <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-white/80 font-display text-[clamp(9px,1.1vw,16px)] font-black text-ink shadow-[0_6px_12px_rgb(0_0_0/0.6)]" style={{ background: o.color }}>
                 {o.name.slice(0, 1).toUpperCase()}
               </div>

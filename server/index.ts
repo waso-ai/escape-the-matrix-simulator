@@ -20,13 +20,15 @@ import { CRASH_GRACE_MS } from '../src/shared/rounds.ts';
 import { cryptoRng } from '../src/shared/rng.ts';
 import { createRun, startRun, type RunState, type SettleOutcome } from '../src/shared/run.ts';
 import { RunRuntime } from '../src/shared/runtime.ts';
+import { EMOTES, MAX_PLAYERS, MIN_PLAYERS, allowEmote, isEmote, splitCost, votesNeeded } from '../src/shared/team.ts';
 import { applyPurchase, computeEffects, consumeStock, purchaseInfo, type ConsumableStock, type OwnedUpgrades } from '../src/shared/upgrades.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
-const MAX_PLAYERS = 2;
 const ROOM_TTL_MS = 30 * 60_000;
 /** Decided rounds are credited after this time even if the client never reports back. */
 const AUTO_FINISH_MS = 20_000;
+/** A ready team waits this long for a player who lost the connection. */
+const REJOIN_GRACE_MS = 8_000;
 
 interface Player {
   id: string;
@@ -37,6 +39,8 @@ interface Player {
   ready: boolean;
   tokens: number;
   pos?: { x: number; y: number };
+  /** Times of the last quick-chat messages (rate limit). */
+  emotes: number[];
 }
 
 interface Room {
@@ -84,9 +88,6 @@ function send(ws: WebSocket | null, msg: ServerMsg) {
   if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
 }
 
-function nameOf(room: Room, id: string) {
-  return room.players.find((p) => p.id === id)?.name ?? 'Spieler';
-}
 
 function feed(room: Room, item: Omit<NetFeedItem, 'id' | 'ts'>) {
   room.feed = [{ ...item, id: randomUUID(), ts: Date.now() }, ...room.feed].slice(0, 40);
@@ -143,7 +144,7 @@ function award(room: Room, def: QuestDef, base: number) {
   const reward = rewardWithBonus(base, tokenPct(effects(room), room.hardcore));
   for (const p of room.players) p.tokens += reward;
   room.levelLog.push({ def, reward });
-  feed(room, { player: '', playerName: 'Team', kind: 'quest', text: `Gemeinsame Quest erfüllt: ${def.title} (+${reward} Tokens für beide)`, amount: reward });
+  feed(room, { player: '', playerName: 'Team', kind: 'quest', text: `Gemeinsame Quest erfüllt: ${def.title} (+${reward} Tokens für jeden)`, amount: reward });
 }
 
 function handleQuestEvents(room: Room, events: QuestEvent[]) {
@@ -189,7 +190,7 @@ function finishLevel(room: Room) {
 
 function startLevel(room: Room) {
   const fx = computeEffects(room.upgrades, room.stock);
-  room.run = startRun(createRun(room.levelIndex, fx, Math.random), cryptoRng);
+  room.run = startRun(createRun(room.levelIndex, fx, Math.random, present(room).length), cryptoRng);
   room.rt = new RunRuntime(room.run, computeEffects(room.upgrades), room.highestLevelIndex);
   room.stock = consumeStock(room.stock);
   room.runStartedAt = Date.now();
@@ -202,11 +203,40 @@ function startLevel(room: Room) {
   if (room.run.luckyBonus > 0) feed(room, { player: '', playerName: 'Team', kind: 'bonus', text: `Lucky Start: +${room.run.luckyBonus} Coins`, amount: room.run.luckyBonus });
 }
 
+const present = (room: Room) => room.players.filter((p) => p.socket);
+
 function maybeStart(room: Room) {
-  const present = room.players.filter((p) => p.socket);
-  const needed = room.phase === 'lobby' ? MAX_PLAYERS : 1;
-  if (present.length < needed) return;
+  if (room.phase !== 'lobby' && room.phase !== 'shop') return;
+  const needed = room.phase === 'lobby' ? MIN_PLAYERS : 1;
+  if (present(room).length < needed) return;
   if (room.players.every((p) => p.ready || !p.socket)) startLevel(room);
+}
+
+// ---------------------------------------------------------------- shop votes
+/** Count the votes of everyone who is connected: buy with a majority, drop it when none is possible any more. */
+function countVotes(room: Room) {
+  const prop = room.proposal;
+  if (!prop) return;
+  const voters = present(room).map((p) => p.id);
+  prop.needed = votesNeeded(Math.max(voters.length, 1));
+  const yes = prop.approvals.filter((id) => voters.includes(id)).length;
+  const no = prop.rejections.filter((id) => voters.includes(id)).length;
+  const team = (text: string, kind: NetFeedItem['kind'] = 'info') => feed(room, { player: '', playerName: 'Team', kind, text });
+  if (no > voters.length - prop.needed) {
+    room.proposal = null;
+    team(`${prop.name} wurde abgelehnt`);
+    return;
+  }
+  if (yes < prop.needed) return;
+  room.proposal = null;
+  const info = purchaseInfo(prop.key, room.upgrades, room.stock, room.levelIndex);
+  const shares = splitCost(prop.cost, room.players.map((p) => p.tokens));
+  if (!info?.available || !shares) return team(`Kauf von ${prop.name} nicht mehr möglich`);
+  room.players.forEach((p, i) => (p.tokens -= shares[i]));
+  const res = applyPurchase(info.key, room.upgrades, room.stock);
+  room.upgrades = res.owned;
+  room.stock = res.stock;
+  team(`Gemeinsam gekauft: ${prop.name} (${room.players.map((p, i) => `${p.name} ${shares[i]}`).join(' · ')} Tokens)`, 'bonus');
 }
 
 // ---------------------------------------------------------------- rounds (decided only here)
@@ -275,7 +305,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
   switch (msg.t) {
     case 'create': {
       const code = newCode();
-      const player: Player = { id: randomUUID(), secret: randomUUID(), name: cleanName(msg.name), socket: ws, game: null, ready: false, tokens: 0 };
+      const player: Player = { id: randomUUID(), secret: randomUUID(), name: cleanName(msg.name), socket: ws, game: null, ready: false, tokens: 0, emotes: [] };
       const r: Room = {
         code,
         phase: 'lobby',
@@ -307,8 +337,21 @@ function handle(ws: WebSocket, msg: ClientMsg) {
     case 'join': {
       const r = rooms.get(String(msg.code).toUpperCase());
       if (!r) return send(ws, { t: 'error', message: 'Raum nicht gefunden. Prüfe den Einladungscode.' });
+      // Same name, connection gone (tab closed, phone restarted): give them their seat and tokens back.
+      const name = cleanName(msg.name);
+      const gone = r.players.find((p) => !p.socket && p.name.toLowerCase() === name.toLowerCase());
+      if (gone) {
+        closeRounds(r, gone);
+        gone.socket = ws;
+        gone.secret = randomUUID();
+        socketInfo.set(ws, { code: r.code, playerId: gone.id });
+        send(ws, { t: 'welcome', code: r.code, playerId: gone.id, secret: gone.secret });
+        feed(r, { player: gone.id, playerName: gone.name, kind: 'info', text: `${gone.name} ist wieder da` });
+        broadcast(r);
+        return;
+      }
       if (r.players.length >= MAX_PLAYERS) return send(ws, { t: 'error', message: 'Der Raum ist bereits voll.' });
-      const player: Player = { id: randomUUID(), secret: randomUUID(), name: cleanName(msg.name), socket: ws, game: null, ready: false, tokens: 0 };
+      const player: Player = { id: randomUUID(), secret: randomUUID(), name, socket: ws, game: null, ready: false, tokens: 0, emotes: [] };
       r.players.push(player);
       socketInfo.set(ws, { code: r.code, playerId: player.id });
       send(ws, { t: 'welcome', code: r.code, playerId: player.id, secret: player.secret });
@@ -344,8 +387,10 @@ function handle(ws: WebSocket, msg: ClientMsg) {
         return;
       }
       if (room.hostId === me.id) room.hostId = room.players[0].id;
-      if (room.proposal) room.proposal = null;
       feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} hat den Raum verlassen` });
+      if (room.proposal?.by === me.id) room.proposal = null;
+      countVotes(room);
+      maybeStart(room); // everyone else may have been waiting for this player
       broadcast(room);
       return;
     }
@@ -401,7 +446,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       if (room.hardcore === on) return;
       if (on && room.levelIndex > 0) return send(ws, { t: 'error', message: 'Die rote Pille gibt es nur am Anfang, bei Level 1.' });
       room.hardcore = on;
-      for (const p of room.players) p.ready = false; // both confirm again under the new rules
+      for (const p of room.players) p.ready = false; // everyone confirms again under the new rules
       feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} nimmt die ${on ? 'rote Pille (Hardcore)' : 'blaue Pille (Normal)'}` });
       broadcast(room);
       return;
@@ -413,6 +458,16 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       me.pos = { x: Math.max(0, Math.min(1600, Math.round(x))), y: Math.max(0, Math.min(1000, Math.round(y))) };
       const relay = JSON.stringify({ t: 'pos', id: me.id, ...me.pos } satisfies ServerMsg);
       for (const p of room.players) if (p !== me && p.socket && p.socket.readyState === p.socket.OPEN) p.socket.send(relay);
+      return;
+    }
+    case 'emote': {
+      const history = isEmote(msg.e) ? allowEmote(me.emotes, Date.now()) : null;
+      if (!history) return; // unknown or too many
+      me.emotes = history;
+      const relay = JSON.stringify({ t: 'emote', id: me.id, e: msg.e } satisfies ServerMsg);
+      for (const p of present(room)) p.socket!.send(relay);
+      feed(room, { player: me.id, playerName: me.name, kind: 'chat', text: `${me.name}: ${EMOTES[msg.e]}` });
+      broadcast(room);
       return;
     }
     case 'game': {
@@ -441,43 +496,29 @@ function handle(ws: WebSocket, msg: ClientMsg) {
     }
     case 'propose': {
       if (room.phase !== 'shop' && room.phase !== 'lobby') return;
-      if (room.players.length < MAX_PLAYERS) return send(ws, { t: 'error', message: 'Für gemeinsame Käufe müssen beide Spieler im Raum sein.' });
       const info2 = purchaseInfo(String(msg.key), room.upgrades, room.stock, room.levelIndex);
       if (!info2 || !info2.available) return send(ws, { t: 'error', message: info2?.reason ?? 'Nicht verfügbar' });
-      const share = Math.ceil(info2.cost / 2);
-      if (room.players.some((p) => p.tokens < share)) return send(ws, { t: 'error', message: `Jeder Spieler braucht mindestens ${share} Tokens.` });
-      room.proposal = { key: info2.key, name: info2.name, cost: info2.cost, by: me.id, approvals: [me.id] };
+      if (room.proposal) return send(ws, { t: 'error', message: 'Stimmt erst über den laufenden Vorschlag ab.' });
+      if (!splitCost(info2.cost, room.players.map((p) => p.tokens))) return send(ws, { t: 'error', message: 'Dafür habt ihr zusammen nicht genug Tokens.' });
+      room.proposal = { key: info2.key, name: info2.name, cost: info2.cost, by: me.id, approvals: [me.id], rejections: [], needed: 1 };
       feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} schlägt vor: ${info2.name} (${info2.cost} Tokens)` });
+      countVotes(room);
       broadcast(room);
       return;
     }
     case 'respond': {
       const prop = room.proposal;
       if (!prop) return;
-      if (!msg.accept) {
+      if (!msg.accept && prop.by === me.id) {
         room.proposal = null;
-        feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} hat ${prop.name} abgelehnt` });
-        broadcast(room);
-        return;
+        feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} zieht den Vorschlag zurück` });
+      } else {
+        // Everyone can still change their mind while the vote is open.
+        prop.approvals = prop.approvals.filter((id) => id !== me.id);
+        prop.rejections = prop.rejections.filter((id) => id !== me.id);
+        (msg.accept ? prop.approvals : prop.rejections).push(me.id);
+        countVotes(room);
       }
-      if (prop.approvals.includes(me.id)) return;
-      const info2 = purchaseInfo(prop.key, room.upgrades, room.stock, room.levelIndex);
-      const proposer = room.players.find((p) => p.id === prop.by);
-      const shareA = Math.ceil(prop.cost / 2);
-      const shareB = prop.cost - shareA;
-      if (!info2?.available || !proposer || proposer.tokens < shareA || me.tokens < shareB) {
-        room.proposal = null;
-        feed(room, { player: '', playerName: 'Team', kind: 'info', text: `Kauf von ${prop.name} nicht mehr möglich` });
-        broadcast(room);
-        return;
-      }
-      proposer.tokens -= shareA;
-      me.tokens -= shareB;
-      const res = applyPurchase(info2.key, room.upgrades, room.stock);
-      room.upgrades = res.owned;
-      room.stock = res.stock;
-      room.proposal = null;
-      feed(room, { player: '', playerName: 'Team', kind: 'bonus', text: `Gemeinsam gekauft: ${prop.name} (${nameOf(room, proposer.id)} ${shareA} · ${me.name} ${shareB} Tokens)` });
       broadcast(room);
       return;
     }
@@ -535,7 +576,15 @@ wss.on('connection', (ws) => {
       p.socket = null;
       p.ready = false;
       feed(room, { player: p.id, playerName: p.name, kind: 'info', text: `${p.name} hat die Verbindung verloren` });
+      countVotes(room);
       broadcast(room);
+      // Everyone else is ready and this player does not come back: start without them.
+      setTimeout(() => {
+        if (p.socket || !rooms.has(room.code)) return;
+        const before = room.phase;
+        maybeStart(room);
+        if (room.phase !== before) broadcast(room);
+      }, REJOIN_GRACE_MS).unref();
     }
   });
 });

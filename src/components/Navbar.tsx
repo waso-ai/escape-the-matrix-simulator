@@ -60,7 +60,7 @@ export function Navbar({ onHome, onSettings, tokens, coopCode }: Props) {
             <TokenIcon size={17} />
             <span className="font-mono text-[15px] font-bold text-[#e9dcff]">{formatCompact(tokens)}</span>
           </div>
-          <BalanceDisplay balance={run.balance} />
+          <BalanceDisplay key={view.mode} balance={run.balance} />
           <button
             onClick={onSettings}
             className="rounded-xl border border-line bg-white/[0.03] p-2.5 text-muted transition hover:rotate-45 hover:border-gold/40 hover:text-gold-bright"

@@ -14,6 +14,8 @@ import { sfx } from '../systems/SoundSystem';
 import { isTouchDevice, useIsPhone } from '../hooks/useMedia';
 import { SPAWN, TABLES, WORLD_H, WORLD_W, frontSpot, isFree, moveWithCollision, nearbyTable } from '../world/layout';
 import type { OtherAvatar } from '../world/CasinoWorld';
+import { EMOTES, type EmoteId } from '../shared/team';
+import { bubbleTexture } from './textures';
 import { S, makeHands, makePartner, to3 } from './models';
 import { buildCasinoScene } from './scene';
 
@@ -154,7 +156,7 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
     let entering = false;
     let nearId: GameId | null = null;
     let lastSent = 0;
-    const partners = new Map<string, { group: THREE.Group; x: number; z: number }>();
+    const partners = new Map<string, { group: THREE.Group; x: number; z: number; emote?: EmoteId; bubble?: THREE.Sprite }>();
 
     // ---------- sizing ----------
     const resize = () => {
@@ -358,6 +360,22 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
           pr.x += (goal.x - pr.x) * Math.min(1, dt * 10);
           pr.z += (goal.z - pr.z) * Math.min(1, dt * 10);
           pr.group.position.set(pr.x, Math.sin(t * 2 + pr.x) * 0.03, pr.z);
+          if (pr.emote !== o.emote) {
+            pr.emote = o.emote;
+            if (pr.bubble) {
+              pr.group.remove(pr.bubble);
+              pr.bubble.material.map?.dispose();
+              pr.bubble.material.dispose();
+              pr.bubble = undefined;
+            }
+            if (o.emote) {
+              pr.bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTexture(EMOTES[o.emote]), depthTest: false }));
+              pr.bubble.scale.set(1.5, 0.328, 1);
+              pr.bubble.position.y = 2.45;
+              pr.bubble.renderOrder = 11;
+              pr.group.add(pr.bubble);
+            }
+          }
           pr.group.rotation.y = Math.atan2(camera.position.x - pr.x, camera.position.z - pr.z);
         }
         partners.forEach((pr, id) => {
@@ -540,7 +558,7 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
 
         <button
           onClick={toggleFullscreen}
-          className="absolute bottom-3 right-3 z-10 flex items-center justify-center rounded-lg border border-line bg-black/60 p-2 text-muted max-md:h-11 max-md:w-11 transition hover:text-gold-bright"
+          className={`absolute ${immersive ? 'bottom-20' : 'bottom-3'} right-3 z-10 flex items-center justify-center rounded-lg border border-line bg-black/60 p-2 text-muted max-md:h-11 max-md:w-11 transition hover:text-gold-bright`}
           aria-label={immersive ? 'Vollbild beenden' : 'Vollbild'}
           title={immersive ? 'Vollbild beenden (Esc)' : 'Vollbild – bleibt auch an den Tischen aktiv'}
         >

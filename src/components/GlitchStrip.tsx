@@ -82,10 +82,12 @@ function Amount({ value }: { value: number }) {
 /** Short picture disturbance whenever `signal` changes (new glitch, new level). */
 export function GlitchFlash({ signal }: { signal: string }) {
   const last = useRef(signal);
+  const mounted = useRef(Date.now());
   const [run, setRun] = useState(0);
   useEffect(() => {
     if (last.current === signal) return;
     last.current = signal;
+    if (Date.now() - mounted.current < 2500) return; // page just loaded: saved game or room arriving
     setRun((n) => n + 1);
     sfx.glitch();
   }, [signal]);

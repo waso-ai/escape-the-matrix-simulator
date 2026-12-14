@@ -7,7 +7,8 @@ import { CasinoLoading, LoadGuard } from '../components/CasinoLoading';
 import { isTouchDevice } from '../hooks/useMedia';
 import { ActivityFeed } from '../components/ActivityFeed';
 import { LevelHud } from '../components/LevelHud';
-import { PlayersPanel } from '../components/PlayersPanel';
+import { useBubbles } from '../components/Emotes';
+import { PlayersPanel, playerColor } from '../components/PlayersPanel';
 import { useCasino } from '../hooks/useCasino';
 import { remoteSession, savedPlayerName } from '../session/RemoteSession';
 import type { GameId } from '../shared/games';
@@ -19,7 +20,6 @@ interface Props {
   newGames?: GameId[];
 }
 
-export const PLAYER_COLORS = ['#e9c46a', '#5ee1ff'];
 const VIEW_KEY = 'escape-matrix:floor-view';
 
 /** The level hub: timer, goal and the walkable casino floor (with the partner's avatar in co-op). */
@@ -28,6 +28,7 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
   const coop = view.mode === 'multi';
   // Partner positions arrive on a separate, lightweight channel.
   useSyncExternalStore(remoteSession.subscribePos, remoteSession.getPosVersion);
+  const bubbles = useBubbles();
   const [mode, setModeState] = useState<'3d' | '2d'>(() => {
     try {
       const stored = localStorage.getItem(VIEW_KEY);
@@ -54,7 +55,7 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
         .filter(({ p }) => p.id !== view.me && p.connected)
         .map(({ p, i }) => {
           const pos = remoteSession.getPosition(p.id) ?? { x: 800, y: 920 };
-          return { id: p.id, name: p.name, color: PLAYER_COLORS[i % 2], x: pos.x, y: pos.y, game: p.game };
+          return { id: p.id, name: p.name, color: playerColor(i), x: pos.x, y: pos.y, game: p.game, emote: bubbles[p.id] };
         })
     : [];
 
@@ -67,7 +68,7 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
     onMove: coop ? (x: number, y: number) => remoteSession.sendPos(x, y) : undefined,
   };
   const world2d = (
-    <CasinoWorld {...worldProps} playerName={coop ? me?.name ?? 'Du' : savedPlayerName() || 'Du'} playerColor={PLAYER_COLORS[coop ? meIndex % 2 : 0]} />
+    <CasinoWorld {...worldProps} playerName={coop ? me?.name ?? 'Du' : savedPlayerName() || 'Du'} playerColor={playerColor(coop ? meIndex : 0)} />
   );
 
   const viewToggle = (

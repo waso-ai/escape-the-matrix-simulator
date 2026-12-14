@@ -146,6 +146,25 @@ export function nameTagTexture(name: string, color: string) {
   });
 }
 
+/** Speech bubble over a partner (quick chat). */
+export function bubbleTexture(text: string) {
+  return canvasTexture(512, 112, (ctx, w, h) => {
+    ctx.font = `800 46px ${SANS}`;
+    const bw = Math.min(w - 8, ctx.measureText(text).width + 60);
+    ctx.beginPath();
+    ctx.roundRect((w - bw) / 2, 6, bw, h - 34, 30);
+    ctx.moveTo(w / 2 - 16, h - 30);
+    ctx.lineTo(w / 2, h - 6);
+    ctx.lineTo(w / 2 + 16, h - 30);
+    ctx.fillStyle = '#f4eee1';
+    ctx.fill();
+    ctx.fillStyle = '#16121c';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, w / 2, (h - 22) / 2, w - 40);
+  });
+}
+
 export function feltTexture(color: string, draw?: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, w = 512, h = 512) {
   return canvasTexture(w, h, (ctx) => {
     const g = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, w * 0.7);

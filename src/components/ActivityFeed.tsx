@@ -1,9 +1,9 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Activity, Gift, Info, Trophy, TrendingDown, TrendingUp } from 'lucide-react';
+import { Activity, Gift, Info, MessageCircle, Trophy, TrendingDown, TrendingUp } from 'lucide-react';
 import type { FeedItem } from '../session/types';
 import { formatCoins } from '../systems/EconomySystem';
 
-const ICON = { win: TrendingUp, lose: TrendingDown, push: Activity, info: Info, quest: Trophy, bonus: Gift };
+const ICON = { win: TrendingUp, lose: TrendingDown, push: Activity, info: Info, quest: Trophy, bonus: Gift, chat: MessageCircle };
 const TONE = {
   win: 'text-win',
   lose: 'text-lose',
@@ -11,6 +11,7 @@ const TONE = {
   info: 'text-muted',
   quest: 'text-[#b38cff]',
   bonus: 'text-gold-bright',
+  chat: 'text-[#5ee1ff]',
 };
 
 export function ActivityFeed({ items, title = 'Aktivität', max = 12 }: { items: FeedItem[]; title?: string; max?: number }) {
