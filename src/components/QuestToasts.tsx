@@ -59,7 +59,7 @@ function ToastCard({ toast, onDone }: { toast: Toast; onDone: () => void }) {
 
 export function QuestToasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: Toast['id']) => void }) {
   return (
-    <div className="pointer-events-none fixed bottom-5 right-5 z-[70] flex flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-5 right-5 z-[70] max-md:bottom-[calc(var(--dock-h,0px)+0.75rem)] max-md:right-3 flex flex-col gap-2">
       <AnimatePresence>
         {toasts.map((t) => (
           <ToastCard key={t.id} toast={t} onDone={() => onDismiss(t.id)} />

@@ -1,4 +1,5 @@
 import type { GameId } from '../shared/games';
+import { projectElapsed } from '../shared/glitch';
 import { getLevel } from '../shared/levels';
 import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
 import { PROTOCOL_VERSION, WS_PATH, type ClientMsg, type RoomSnapshot, type ServerMsg } from '../shared/protocol';
@@ -298,14 +299,16 @@ class RemoteSession implements CasinoSession {
     const r = this.room?.run;
     if (!r || !this.room) return r ?? null;
     if (r.status !== 'running') return r;
-    const elapsed = r.elapsedMs + (this.serverNow() - this.room.serverNow);
-    return { ...r, elapsedMs: Math.min(r.timeLimitMs, elapsed) };
+    const dt = Math.max(0, this.serverNow() - this.room.serverNow);
+    return { ...r, elapsedMs: Math.min(r.timeLimitMs, projectElapsed(r, dt)), playMs: r.playMs + dt };
   }
 
   getTimeLeft = () => {
     const run = this.liveRun();
     return run ? timeLeftMs(run) : 0;
   };
+
+  getPlayMs = () => this.liveRun()?.playMs ?? 0;
 
   getView = (): CasinoView => {
     if (this.view) return this.view;

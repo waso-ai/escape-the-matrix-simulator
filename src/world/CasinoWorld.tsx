@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Lock } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { branchPath, crack, crackCount } from './cracks';
 import { GAMES, type GameDefinition } from '../data/games';
 import type { GameId } from '../shared/games';
 import { getLevel } from '../shared/levels';
@@ -37,6 +38,8 @@ export interface OtherAvatar {
 }
 
 interface Props {
+  /** Level being played: the higher, the more the simulation falls apart. */
+  levelIndex: number;
   highestLevelIndex: number;
   newGames: GameId[];
   playerName: string;
@@ -77,7 +80,12 @@ const MOVE_KEYS: Record<string, [number, number]> = {
 };
 
 /** Top-down casino floor: walk to a table and press E (or click a table) to play. */
-export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerColor, others, onEnter, onMove }: Props) {
+/** Where cracks appear on the map: x %, y %, size %. Between the tables, worst ones last. */
+const CRACKS_2D: [number, number, number][] = [
+  [88, 88, 13], [12, 45, 14], [52, 62, 15], [6, 12, 12], [72, 47, 13], [36, 86, 14], [94, 40, 13], [30, 44, 12], [62, 90, 13], [50, 22, 14], [10, 72, 15], [80, 68, 14],
+];
+
+export function CasinoWorld({ levelIndex, highestLevelIndex, newGames, playerName, playerColor, others, onEnter, onMove }: Props) {
   const phone = useIsPhone();
   const touch = useIsTouch();
   const worldRef = useRef<HTMLDivElement>(null);
@@ -297,6 +305,17 @@ export function CasinoWorld({ highestLevelIndex, newGames, playerName, playerCol
         </div>
         {/* Walls / frame */}
         <div className="pointer-events-none absolute inset-[2.2%] rounded-[22px] border border-gold/15" />
+        {/* Cracks in the simulation */}
+        {CRACKS_2D.slice(0, crackCount(levelIndex)).map(([x, y, size], i) => (
+          <svg key={`crack${i}`} viewBox="0 0 100 100" aria-hidden className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 overflow-visible" style={{ left: `${x}%`, top: `${y}%`, width: `${size}%` }}>
+            {crack(i).map((b, k) => (
+              <g key={k} fill="none" strokeLinejoin="bevel">
+                <path d={branchPath(b)} stroke="#3dff8b" strokeOpacity="0.35" strokeWidth={b.width * 2.6} />
+                <path d={branchPath(b)} stroke="#020a05" strokeWidth={b.width * 1.2} />
+              </g>
+            ))}
+          </svg>
+        ))}
         {/* Ropes */}
         {ROPES.map((r, i) => (
           <div

@@ -51,6 +51,9 @@ export const sfx = {
     [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, 0.25, { type: 'triangle', gain: 0.07, delay: i * 0.07 })),
   lose: () => tone(240, 0.35, { type: 'sine', gain: 0.06, slide: 110 }),
   push: () => tone(440, 0.15, { type: 'sine', gain: 0.05 }),
+  glitch: () => {
+    [90, 1400, 60, 900].forEach((f, i) => tone(f, 0.07, { type: 'square', gain: 0.03, delay: i * 0.05, slide: f * 0.4 }));
+  },
   levelUp: () =>
     [392, 523, 659, 784, 1047, 1319].forEach((f, i) => {
       tone(f, 0.4, { type: 'triangle', gain: 0.07, delay: i * 0.11 });

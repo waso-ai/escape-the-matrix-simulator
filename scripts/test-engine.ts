@@ -3,15 +3,16 @@
  * Run with: node scripts/test-engine.ts
  */
 import assert from 'node:assert/strict';
-import { createRun, placeBet, raiseBet, settleBet, startRun, tickRun, type RunState } from '../src/shared/run.ts';
+import { createRun, placeBet, raiseBet, setPlayTime, settleBet, startRun, tickRun, upgradeRun, type RunState } from '../src/shared/run.ts';
 import { computeEffects, purchaseInfo, applyPurchase, consumeStock } from '../src/shared/upgrades.ts';
-import { activeSoloQuests, applyQuestEvent, SOLO_QUESTS, COOP_QUESTS, type QuestStates } from '../src/shared/quests.ts';
+import { activeSoloQuests, applyQuestEvent, RED_PILL_TOKEN_PCT, SOLO_QUESTS, COOP_QUESTS, rewardWithBonus, tokenPct, type QuestStates } from '../src/shared/quests.ts';
 import { getLevel } from '../src/shared/levels.ts';
 import { isUnlocked, GAME_META } from '../src/shared/games.ts';
 import { REEL_STRIPS, SYMBOLS, anticipation, evaluateGrid, generateStrip, gridFromStops, reelPath, reelWindow, spinStops, validStrip } from '../src/shared/logic/slots.ts';
 import { seededRng } from '../src/shared/rng.ts';
 import { abandonRound, actRound, autoResolve, autoResolveAt, parseInput, startRound, viewRound, type RoundInput } from '../src/shared/rounds.ts';
 import { RunRuntime } from '../src/shared/runtime.ts';
+import { GLITCHES, GLITCH_CONFIG, GLITCH_KINDS, drawGlitch, glitchBonus, projectElapsed, type ActiveGlitch, type GlitchKind } from '../src/shared/glitch.ts';
 import { multiplierAt } from '../src/shared/logic/crash.ts';
 import { SPAWN, TABLES, findPath, frontSpot, isFree, moveWithCollision, nearbyTable } from '../src/world/layout.ts';
 
@@ -172,7 +173,7 @@ test('Unlock table and endless levels', () => {
   assert.ok(!isUnlocked('wheel', 0) && isUnlocked('wheel', 1), 'Glücksrad ab Level 2');
   assert.ok(!isUnlocked('crash', 2) && isUnlocked('crash', 3), 'Crash ab Level 4');
   assert.equal(getLevel(6).startCapital, 50_000);
-  assert.equal(getLevel(6).name, 'Legend II');
+  assert.equal(getLevel(6).name, 'Neustart I');
 });
 
 test('Casino floor: spawn free, every table reachable on foot from the entrance', () => {
@@ -383,9 +384,9 @@ test('Runden: Crash zahlt nie einen Multiplikator, der noch nicht erreicht war',
 });
 
 test('Laufzeit: Einsatz weg beim Start, Gutschrift genau einmal, verlassene Runden werden beendet', () => {
-  const rt = new RunRuntime(startRun(createRun(5, noFx, () => 0)), noFx);
+  const rt = new RunRuntime(startRun(createRun(5, noFx, () => 0)), noFx, 5);
   const start = rt.run.balance;
-  const p = rt.play('a', 'p', 1000, { game: 'coinflip', pick: 'heads' }, 5, 0);
+  const p = rt.play('a', 'p', 1000, { game: 'coinflip', pick: 'heads' }, 0);
   assert.ok(p.ok && p.view.done);
   assert.equal(rt.run.balance, start - 1000);
   assert.equal(rt.finish('a', 'fremd'), null);
@@ -393,16 +394,17 @@ test('Laufzeit: Einsatz weg beim Start, Gutschrift genau einmal, verlassene Rund
   assert.equal(rt.finish('a', 'p'), null);
   assert.equal(rt.run.balance, start - 1000 + p.view.returned);
 
-  const m = rt.play('m', 'p', 100, { game: 'mines', count: 3 }, 5, 0);
+  const m = rt.play('m', 'p', 100, { game: 'mines', count: 3 }, 0);
   assert.ok(m.ok && !m.view.done);
   assert.equal(rt.finish('m', 'p'), null, 'undecided rounds cannot be credited');
-  assert.equal(rt.play('m2', 'p', 100, { game: 'mines', count: 3 }, 5, 0).ok, false, 'one mines round at a time');
+  assert.equal(rt.play('m2', 'p', 100, { game: 'mines', count: 3 }, 0).ok, false, 'one mines round at a time');
   const before = rt.run.balance;
   const outs = rt.closeOpen('p', 0);
   assert.equal(outs.length, 1);
   assert.equal(rt.run.balance, before + 100, 'nothing revealed → stake back');
   assert.equal(Object.keys(rt.run.open).length, 0);
-  assert.equal(rt.play('l', 'p', 100, { game: 'mines', count: 3 }, 2, 0).ok, false, 'locked game');
+  rt.highestLevelIndex = 2;
+  assert.equal(rt.play('l', 'p', 100, { game: 'mines', count: 3 }, 0).ok, false, 'locked game');
 });
 
 test('Runden: Aufgeben mitten in Higher or Lower zahlt den erreichten Stand', () => {
@@ -413,6 +415,98 @@ test('Runden: Aufgeben mitten in Higher or Lower zahlt den erreichten Stand', ()
   const r = actRound(s, { a: s.data.card.rank <= 7 ? 'higher' : 'lower' }, rng, 0);
   assert.ok(r.ok);
   if (!r.state.done && r.state.data.game === 'hilo') assert.equal(abandonRound(r.state, rng, 0).returned, Math.floor(100 * r.state.data.mult + 1e-9));
+});
+
+const glitch = (kind: GlitchKind, over: Partial<ActiveGlitch> = {}): ActiveGlitch => ({ id: 1, kind, startsAt: 0, endsAt: 30_000, ...over });
+
+test('Glitch: Gewichte ergeben 100, Termine liegen 60–90 s auseinander und überlappen nie', () => {
+  assert.equal(GLITCH_KINDS.reduce((a, k) => a + GLITCHES[k].weight, 0), 100);
+  const rng = seededRng('plan');
+  let run: RunState = { ...startRun(createRun(5, noFx, () => 0), rng), timeLimitMs: 1e12 };
+  const first = run.nextGlitchAt!;
+  assert.ok(first >= 45_000 && first <= 75_000);
+  const starts: number[] = [];
+  const kinds = new Set<string>();
+  let last = 0;
+  for (let t = 0; t < 40_000_000; t += 250) {
+    run = setPlayTime(run, t, 5, rng).run;
+    if (run.glitch && run.glitchCount !== last) {
+      last = run.glitchCount;
+      starts.push(run.glitch.startsAt);
+      kinds.add(run.glitch.kind);
+    }
+  }
+  for (let i = 1; i < starts.length; i++) {
+    const d = starts[i] - starts[i - 1];
+    assert.ok(d >= 60_000 && d <= 90_000, `${d}`);
+  }
+  assert.equal(kinds.size, GLITCH_KINDS.length);
+  assert.ok(starts.length > 450);
+});
+
+test('Glitch: Zeit eingefroren hält die Level-Uhr genau 20 s an, egal wie grob getaktet wird', () => {
+  const base: RunState = { ...startRun(createRun(0, noFx, () => 0)), glitch: glitch('freeze', { startsAt: 10_000, endsAt: 30_000 }) };
+  const big = setPlayTime(base, 50_000, 0, seededRng('x')).run;
+  assert.equal(big.elapsedMs, 30_000);
+  let small = base;
+  for (let t = 0; t <= 50_000; t += 70) small = setPlayTime(small, t, 0, seededRng('x')).run;
+  small = setPlayTime(small, 50_000, 0, seededRng('x')).run;
+  assert.equal(small.elapsedMs, 30_000);
+  assert.equal(projectElapsed(base, 25_000), 10_000, 'clients show the frozen clock too');
+  assert.equal(setPlayTime(base, 5_000, 0, seededRng('x')).run.elapsedMs, 5_000);
+});
+
+test('Glitch: Bonus nach Art, mit Obergrenzen', () => {
+  assert.equal(glitchBonus(glitch('doubleWin'), 'coinflip', 100, 196, 1000), 96);
+  assert.equal(glitchBonus(glitch('doubleWin'), 'slots', 100, 50_000, 1000), 1000, 'capped at the start capital');
+  assert.equal(glitchBonus(glitch('doubleWin'), 'slots', 100, 40, 1000), 0);
+  assert.equal(glitchBonus(glitch('table', { game: 'slots' }), 'slots', 100, 200, 1000), 100 * GLITCH_CONFIG.tableBonus);
+  assert.equal(glitchBonus(glitch('table', { game: 'slots' }), 'coinflip', 100, 196, 1000), 0);
+  assert.equal(glitchBonus(glitch('halfWin'), 'coinflip', 100, 196, 1000), -48);
+  assert.equal(glitchBonus(glitch('halfWin'), 'coinflip', 100, 0, 1000), 0);
+  assert.equal(glitchBonus(glitch('refund'), 'coinflip', 100, 0, 1000), 100);
+  assert.equal(glitchBonus(glitch('refund'), 'coinflip', 900, 0, 1000), 250, 'capped at a quarter of the start capital');
+  const g = drawGlitch(1, 0, ['slots', 'coinflip'], seededRng('t'));
+  assert.equal(g.startsAt, GLITCH_CONFIG.leadMs);
+});
+
+test('Glitch: gilt für Runden, die währenddessen gestartet wurden – Erstattung nur einmal', () => {
+  let run: RunState = { ...startRun(createRun(0, computeEffects({ cashback: 2 }), () => 0)), glitch: glitch('refund', { startsAt: 1000 }) };
+  const fx = computeEffects({ cashback: 2 });
+  run = ok(placeBet(run, 'early', 5, 'plinko', 'p'));
+  assert.equal(run.open.early.glitch, undefined, 'announced but not active yet');
+  run = setPlayTime(run, 2000, 0, seededRng('x')).run;
+  run = ok(placeBet(run, 'a', 10, 'plinko', 'p'));
+  run = ok(placeBet(run, 'b', 10, 'plinko', 'p'));
+  const first = settleBet(run, 'a', 0, fx);
+  assert.equal(first.glitchBonus, 10);
+  assert.equal(first.cashback, 0, 'no cashback on a refunded loss');
+  assert.equal(first.run.glitch, null, 'used up');
+  const second = settleBet(first.run, 'b', 0, fx);
+  assert.equal(second.glitchBonus, 0);
+  assert.equal(second.cashback, 1);
+
+  let dbl: RunState = { ...startRun(createRun(0, noFx, () => 0)), glitch: glitch('doubleWin', { endsAt: 5000 }) };
+  dbl = ok(placeBet(dbl, 'w', 50, 'coinflip', 'p'));
+  dbl = setPlayTime(dbl, 9000, 0, seededRng('x')).run;
+  assert.equal(dbl.glitch, null);
+  const won = settleBet(dbl, 'w', 98, noFx);
+  assert.equal(won.run.balance, 50 + 98 + 48, 'a round keeps the glitch it was started with');
+});
+
+test('Alte Spielstände: laufendes Level ohne Glitch-Felder läuft weiter', () => {
+  const { playMs, glitch: _g, nextGlitchAt, glitchCount, glitchTotal, lastGlitchBonus, refundedGlitch, ...old } = { ...startRun(createRun(1, noFx, () => 0)), elapsedMs: 42_000 };
+  void [playMs, nextGlitchAt, glitchCount, glitchTotal, lastGlitchBonus, refundedGlitch];
+  const run = upgradeRun(old as RunState);
+  assert.equal(run.playMs, 42_000);
+  assert.ok(run.nextGlitchAt! > 42_000);
+  assert.equal(setPlayTime(run, 43_000, 1, seededRng('x')).run.elapsedMs, 43_000);
+});
+
+test('Rote Pille: 50 % mehr Tokens, zusätzlich zum Quest Hunter', () => {
+  assert.equal(rewardWithBonus(10, tokenPct(noFx, false)), 10);
+  assert.equal(rewardWithBonus(10, tokenPct(noFx, true)), 10 + RED_PILL_TOKEN_PCT / 10);
+  assert.equal(rewardWithBonus(10, tokenPct(computeEffects({ hunter: 1 }), true)), 18);
 });
 
 console.log(`\n${passed} Tests bestanden`);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WHEEL_COLORS, WHEEL_SEGMENTS } from '../shared/logic/wheel';
+import { crack } from '../world/cracks';
 import { WHEEL_ORDER, colorOf } from '../shared/logic/roulette';
 
 /** All textures are drawn procedurally on canvases — no image assets needed. */
@@ -13,6 +14,36 @@ export function canvasTexture(w: number, h: number, draw: (ctx: CanvasRenderingC
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
+}
+
+/** A crack in the wall with the code shining through. */
+export function crackTexture(seed: number) {
+  return canvasTexture(512, 512, (ctx, w) => {
+    const k = w / 100;
+    const branches = crack(seed);
+    const stroke = (color: string, width: number, blur = 0) => {
+      ctx.strokeStyle = color;
+      ctx.shadowColor = '#3dff8b';
+      ctx.shadowBlur = blur;
+      ctx.lineJoin = 'bevel';
+      for (const b of branches) {
+        ctx.lineWidth = b.width * k * width;
+        ctx.beginPath();
+        b.points.forEach(([x, y], i) => (i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k)));
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0;
+    };
+    stroke('rgba(61,255,139,0.35)', 2.6, 26);
+    stroke('#010603', 1.7);
+    // code glyphs inside the widest part
+    ctx.fillStyle = '#6dffa8';
+    ctx.font = `${3.2 * k}px "JetBrains Mono", monospace`;
+    branches.forEach((b) => {
+      if (b.width < 1) return;
+      b.points.forEach(([x, y], i) => i % 2 === 0 && ctx.fillText('01アカサ7ナ'[(i + seed) % 7], x * k - 8, y * k + 6));
+    });
+  });
 }
 
 export const GOLD = '#e9c46a';

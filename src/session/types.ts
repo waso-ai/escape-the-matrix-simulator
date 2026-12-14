@@ -61,6 +61,8 @@ export interface CasinoSession {
   getView(): CasinoView;
   /** Live remaining time in ms (polled by the timer display). */
   getTimeLeft(): number;
+  /** Live play clock in ms (runs on while time is frozen) — for the glitch countdown. */
+  getPlayMs(): number;
   /** Start a round: debits the stake and decides it. Null if it was rejected. */
   play(input: RoundInput, wager: number): Promise<RoundView | null>;
   /** A decision in an open round (hit, reveal, cash out …). Null if it was rejected. */

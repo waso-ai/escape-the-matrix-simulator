@@ -3,15 +3,15 @@ import { BarChart3, Check, Clock, Dices, Lock, Mountain, Play, ScrollText, Shopp
 import { useState } from 'react';
 import { Button } from '../components/Button';
 import { GameCard } from '../components/GameCard';
-import { HardcoreToggle } from '../components/HardcoreToggle';
 import { LevelBadge } from '../components/LevelBadge';
+import { PillChoice } from '../components/PillChoice';
 import { QuestPanel } from '../components/QuestPanel';
 import { formatClock } from '../components/TimerDisplay';
 import { TokenIcon } from '../components/TokenIcon';
 import { GAMES } from '../data/games';
 import { useSolo } from '../hooks/useCasino';
 import { getLevel, LEVEL_TIME_MS, STORY_LEVELS } from '../shared/levels';
-import { activeSoloQuests, levelQuestDef, rewardWithBonus, SOLO_QUESTS } from '../shared/quests';
+import { activeSoloQuests, levelQuestDef, rewardWithBonus, SOLO_QUESTS, tokenPct } from '../shared/quests';
 import { computeEffects } from '../shared/upgrades';
 import { formatCoins, formatCompact } from '../systems/EconomySystem';
 import { sfx } from '../systems/SoundSystem';
@@ -104,11 +104,11 @@ export function MainMenu({ onStartSolo, onShop, onCoop }: Props) {
             {paused ? 'Pausiert – die Zeit läuft weiter, sobald du das Casino betrittst.' : 'Die Uhr startet mit dem Level und pausiert im Menü und im Shop.'}
           </p>
           <div className="relative mt-4">
-            <HardcoreToggle
-              on={profile.hardcore}
+            <PillChoice
+              red={profile.hardcore}
+              levelIndex={profile.levelIndex}
               onChange={(v) => solo.setHardcore(v)}
               disabled={paused}
-              disabledReason="Während eines laufenden Levels nicht änderbar."
               best={profile.hardcoreBest}
             />
           </div>
@@ -180,8 +180,8 @@ function QuestsTab() {
   const fx = computeEffects(profile.upgrades, profile.stock);
   const lq = levelQuestDef(profile.levelIndex, level.name);
   const rows = [
-    { def: lq, state: undefined, reward: rewardWithBonus(lq.reward + fx.levelBonusTokens, fx.questTokenPct) },
-    ...activeSoloQuests(profile.quests, profile.highestLevelIndex).map((def) => ({ def, state: profile.quests[def.id], reward: rewardWithBonus(def.reward, fx.questTokenPct) })),
+    { def: lq, state: undefined, reward: rewardWithBonus(lq.reward + fx.levelBonusTokens, tokenPct(fx, profile.hardcore)) },
+    ...activeSoloQuests(profile.quests, profile.highestLevelIndex).map((def) => ({ def, state: profile.quests[def.id], reward: rewardWithBonus(def.reward, tokenPct(fx, profile.hardcore)) })),
   ];
   const done = SOLO_QUESTS.filter((d) => profile.quests[d.id]?.done).length;
   return (
@@ -261,7 +261,7 @@ function StatsTab() {
         { label: 'Insgesamt gesetzt', value: formatCompact(stats.wagered) },
         { label: 'Ausgezahlt', value: formatCompact(stats.returned) },
         { label: 'Tokens verdient', value: formatCompact(tokensEarned) },
-        { label: 'Hardcore-Rekord', value: hardcoreBest > 0 ? `Level ${hardcoreBest}` : '–' },
+        { label: 'Rekord rote Pille', value: hardcoreBest > 0 ? `Level ${hardcoreBest}` : '–' },
       ].map((s) => (
         <div key={s.label}>
           <dt className="text-sm text-muted">{s.label}</dt>

@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 interface ModalProps {
   open: boolean;
@@ -18,7 +19,8 @@ export function Modal({ open, onClose, title, children, width = 'max-w-md' }: Mo
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  return (
+  // Portal: pages are inside animated containers that would trap a fixed overlay.
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -51,6 +53,7 @@ export function Modal({ open, onClose, title, children, width = 'max-w-md' }: Mo
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

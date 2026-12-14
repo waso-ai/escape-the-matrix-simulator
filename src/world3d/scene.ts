@@ -3,7 +3,8 @@ import { GAMES } from '../data/games';
 import type { GameId } from '../shared/games';
 import { PLANTS, PLANT_R, ROPES, TABLES, WALL, WORLD_H, WORLD_W } from '../world/layout';
 import { GOLD_MAT, S, buildTable, disposeMaterialCache, lockRing, mat, to3, type TableModel } from './models';
-import { carpetTexture, signTexture, wallTexture } from './textures';
+import { crackCount } from '../world/cracks';
+import { carpetTexture, crackTexture, signTexture, wallTexture } from './textures';
 
 export const ROOM_W = WORLD_W * S; // 32 m
 export const ROOM_D = WORLD_H * S; // 20 m
@@ -58,7 +59,14 @@ function plant() {
   return g;
 }
 
-export function buildCasinoScene(): CasinoScene {
+/** Cracks on the walls: wall (n, w, e), position along it in m, height, size. */
+const CRACKS_3D: ['n' | 'w' | 'e', number, number, number][] = [
+  ['n', 5.2, 3.2, 2.6], ['w', -3, 2.8, 3], ['e', 2, 3, 3.2], ['n', -6.4, 3.4, 2.8], ['w', 5, 3.2, 2.6], ['e', -5.5, 2.6, 2.8],
+  ['n', 10.5, 3, 3], ['n', -11.5, 2.8, 3.2], ['e', 7, 3.3, 2.6], ['w', 0.8, 1.8, 2.2], ['n', 2.6, 2.2, 2.2], ['e', -1.5, 1.8, 2.2],
+];
+
+/** `levelIndex`: the higher the level, the more the simulation falls apart. */
+export function buildCasinoScene(levelIndex = 0): CasinoScene {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#07060a');
   scene.fog = new THREE.Fog('#0b0710', 14, 40);
@@ -76,7 +84,7 @@ export function buildCasinoScene(): CasinoScene {
     [8, -1.5, '#ffd9a0', 22],
     [-8, 6, '#ffd9a0', 18],
     [8, 6, '#ffd9a0', 18],
-    [0, -7, '#c7a0ff', 20],
+    [0, -7, levelIndex >= 4 ? '#8dffb8' : '#c7a0ff', 20],
   ];
   lights.forEach(([x, z, c, i]) => {
     const l = new THREE.PointLight(c, i, 16, 1.6);
@@ -150,6 +158,19 @@ export function buildCasinoScene(): CasinoScene {
     scene.add(c);
     chandeliers.push(c);
   }
+
+  // ---------- cracks in the simulation ----------
+  const cracks: THREE.MeshBasicMaterial[] = [];
+  CRACKS_3D.slice(0, crackCount(levelIndex)).forEach(([wall, along, y, size], i) => {
+    const m = new THREE.MeshBasicMaterial({ map: track(crackTexture(i)), transparent: true, depthWrite: false, toneMapped: false });
+    const c = new THREE.Mesh(new THREE.PlaneGeometry(size, size), m);
+    const off = inset + 0.03;
+    if (wall === 'n') c.position.set(along, y, -ROOM_D / 2 + off);
+    else c.position.set(wall === 'w' ? -ROOM_W / 2 + off : ROOM_W / 2 - off, y, along);
+    c.rotation.y = wall === 'n' ? 0 : wall === 'w' ? Math.PI / 2 : -Math.PI / 2;
+    scene.add(c);
+    cracks.push(m);
+  });
 
   // ---------- entrance arch (south wall) ----------
   const arch = new THREE.Group();
@@ -248,6 +269,8 @@ export function buildCasinoScene(): CasinoScene {
     setUnlocks,
     update: (dt, t) => {
       tables.forEach((m) => m.update(dt, t));
+      // the code behind the cracks flickers now and then
+      cracks.forEach((m, i) => (m.opacity = Math.sin(t * 1.3 + i * 2.1) > 0.94 ? 0.45 + Math.random() * 0.5 : 0.95));
       chandeliers.forEach((c, i) => (c.rotation.y = Math.sin(t * 0.2 + i) * 0.05));
       pulse = 0.05 + Math.sin(t * 3) * 0.04;
       newSet.forEach((g) => ((spots.get(g)!.material as THREE.MeshBasicMaterial).opacity = pulse + 0.05));

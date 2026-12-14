@@ -254,7 +254,7 @@ b2.ws.close();
   await h2.until((c) => c.room?.players.length === 2);
   h1.send({ t: 'hardcore', on: true });
   await h2.until((c) => c.room?.hardcore === true);
-  step('Hardcore-Modus in der Lobby eingeschaltet – beide sehen ihn');
+  step('Rote Pille in der Lobby genommen – beide sehen es');
 
   h1.send({ t: 'ready', ready: true });
   h2.send({ t: 'ready', ready: true });
@@ -325,7 +325,11 @@ b2.ws.close();
   n1.send({ t: 'continue' });
   await n1.until((c) => c.room!.phase === 'shop');
   assert.equal(n1.room!.levelIndex, lvl);
-  step('Ohne Hardcore bleibt das Team nach dem Scheitern auf demselben Level');
+  // The red pill is only offered at level 1.
+  n1.send({ t: 'hardcore', on: true });
+  await n1.until((c) => c.errors.some((e) => e.includes('rote Pille')));
+  assert.equal(n1.room!.hardcore, false);
+  step('Ohne rote Pille bleibt das Team nach dem Scheitern auf demselben Level, später gibt es sie nicht mehr');
   n1.send({ t: 'leave' });
   n2.send({ t: 'leave' });
   n1.ws.close();

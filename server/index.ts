@@ -12,10 +12,12 @@ import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { GAME_BY_ID, isGameId, type GameId } from '../src/shared/games.ts';
+import { GLITCHES, glitchText } from '../src/shared/glitch.ts';
 import { getLevel } from '../src/shared/levels.ts';
 import { PROTOCOL_VERSION, WS_PATH, type ClientMsg, type NetFeedItem, type NetProposal, type NetSummary, type RoomPhase, type RoomSnapshot, type ServerMsg } from '../src/shared/protocol.ts';
-import { COOP_QUESTS, applyQuestEvent, levelQuestDef, rewardWithBonus, type QuestDef, type QuestEvent, type QuestStates } from '../src/shared/quests.ts';
+import { COOP_QUESTS, applyQuestEvent, levelQuestDef, rewardWithBonus, tokenPct, type QuestDef, type QuestEvent, type QuestStates } from '../src/shared/quests.ts';
 import { CRASH_GRACE_MS } from '../src/shared/rounds.ts';
+import { cryptoRng } from '../src/shared/rng.ts';
 import { createRun, startRun, type RunState, type SettleOutcome } from '../src/shared/run.ts';
 import { RunRuntime } from '../src/shared/runtime.ts';
 import { applyPurchase, computeEffects, consumeStock, purchaseInfo, type ConsumableStock, type OwnedUpgrades } from '../src/shared/upgrades.ts';
@@ -98,8 +100,9 @@ function effects(room: Room) {
 function syncClock(room: Room) {
   if (!room.run || room.run.status !== 'running') return;
   if (!room.rt) return;
-  const events = room.rt.setElapsed(Date.now() - room.runStartedAt);
+  const { events, glitch } = room.rt.setPlayTime(Date.now() - room.runStartedAt);
   room.run = room.rt.run;
+  if (glitch) feed(room, { player: '', playerName: 'System', kind: 'info', text: `Glitch: ${GLITCHES[glitch.kind].title}. ${glitchText(glitch)}` });
   if (events.length) {
     handleQuestEvents(room, events);
     finishLevel(room);
@@ -137,7 +140,7 @@ function broadcast(room: Room) {
 
 // ---------------------------------------------------------------- quests & level flow
 function award(room: Room, def: QuestDef, base: number) {
-  const reward = rewardWithBonus(base, effects(room).questTokenPct);
+  const reward = rewardWithBonus(base, tokenPct(effects(room), room.hardcore));
   for (const p of room.players) p.tokens += reward;
   room.levelLog.push({ def, reward });
   feed(room, { player: '', playerName: 'Team', kind: 'quest', text: `Gemeinsame Quest erfüllt: ${def.title} (+${reward} Tokens für beide)`, amount: reward });
@@ -186,8 +189,8 @@ function finishLevel(room: Room) {
 
 function startLevel(room: Room) {
   const fx = computeEffects(room.upgrades, room.stock);
-  room.run = startRun(createRun(room.levelIndex, fx, Math.random));
-  room.rt = new RunRuntime(room.run, computeEffects(room.upgrades));
+  room.run = startRun(createRun(room.levelIndex, fx, Math.random), cryptoRng);
+  room.rt = new RunRuntime(room.run, computeEffects(room.upgrades), room.highestLevelIndex);
   room.stock = consumeStock(room.stock);
   room.runStartedAt = Date.now();
   room.phase = 'playing';
@@ -223,6 +226,7 @@ function credit(room: Room, me: Player, out: SettleOutcome | null) {
   });
   if (out.cashback > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Cashback: ${out.cashback} Coins zurück`, amount: out.cashback });
   if (out.streakBonus > 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: `Lucky Streak! +${out.streakBonus} Coins`, amount: out.streakBonus });
+  if (out.glitchBonus !== 0) feed(room, { player: me.id, playerName: me.name, kind: 'bonus', text: out.glitchBonus > 0 ? `Glitch: +${out.glitchBonus} Coins` : `Glitch: Gewinn halbiert (${out.glitchBonus} Coins)`, amount: out.glitchBonus });
   handleQuestEvents(room, out.events);
   if (out.run.status !== 'running') finishLevel(room);
 }
@@ -363,7 +367,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       const game = (msg.input as { game?: unknown } | null)?.game;
       const now = Date.now();
       if (!room.rt.rounds.has(tx)) room.rt.closeBlocking(me.id, game, now).forEach((out) => credit(room, me, out));
-      const res = room.rt.play(tx, me.id, Number(msg.wager), msg.input, room.highestLevelIndex, now);
+      const res = room.rt.play(tx, me.id, Number(msg.wager), msg.input, now);
       room.run = room.rt.run;
       if (res.ok) me.game = res.view.game;
       broadcast(room); // state first, so the client already knows the round when the answer arrives
@@ -389,14 +393,16 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       syncClock(room);
       if (room.phase === 'playing') finishRound(room, me, String(msg.tx));
       return;
-    }    case 'hardcore': {
+    }
+    case 'hardcore': {
       // Only between levels (lobby or shop), never during a running attempt.
-      if (room.phase !== 'lobby' && room.phase !== 'shop') return send(ws, { t: 'error', message: 'Der Modus kann nur zwischen den Levels geändert werden.' });
+      if (room.phase !== 'lobby' && room.phase !== 'shop') return send(ws, { t: 'error', message: 'Die Pille kann nur zwischen den Levels geändert werden.' });
       const on = msg.on === true;
       if (room.hardcore === on) return;
+      if (on && room.levelIndex > 0) return send(ws, { t: 'error', message: 'Die rote Pille gibt es nur am Anfang, bei Level 1.' });
       room.hardcore = on;
       for (const p of room.players) p.ready = false; // both confirm again under the new rules
-      feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} hat den Hardcore-Modus ${on ? 'eingeschaltet' : 'ausgeschaltet'}` });
+      feed(room, { player: me.id, playerName: me.name, kind: 'info', text: `${me.name} nimmt die ${on ? 'rote Pille (Hardcore)' : 'blaue Pille (Normal)'}` });
       broadcast(room);
       return;
     }
@@ -425,7 +431,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
         // Hardcore: the whole team starts over at level 1 (tokens and upgrades stay).
         room.levelIndex = 0;
         room.highestLevelIndex = 0;
-        feed(room, { player: '', playerName: 'Team', kind: 'info', text: 'Hardcore: Zurück zu Level 1!' });
+        feed(room, { player: '', playerName: 'Team', kind: 'info', text: 'Rote Pille: Ihr wacht wieder bei Level 1 auf.' });
       }
       room.run = null;
       room.phase = 'shop';
@@ -540,8 +546,9 @@ setInterval(() => {
   for (const room of rooms.values()) {
     if (room.run?.status === 'running') {
       const before = room.phase;
+      const glitch = room.run.glitch?.id;
       syncClock(room);
-      if (room.phase !== before) broadcast(room);
+      if (room.phase !== before || room.run.glitch?.id !== glitch) broadcast(room);
     }
     const anyone = room.players.some((p) => p.socket);
     if (!anyone && now - room.lastActive > ROOM_TTL_MS) rooms.delete(room.code);

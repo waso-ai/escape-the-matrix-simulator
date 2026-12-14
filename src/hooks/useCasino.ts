@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, useSyncExternal
 import { remoteSession } from '../session/RemoteSession';
 import { singleStore } from '../session/SingleStore';
 import type { CasinoSession } from '../session/types';
+import type { ActiveGlitch } from '../shared/glitch';
 import type { RoomSnapshot } from '../shared/protocol';
 import { openWagerOf } from '../shared/run';
 
@@ -51,6 +52,23 @@ export function useRoom(): RoomSnapshot {
 export function useSpeed() {
   const fast = useSyncExternalStore(singleStore.subscribe, () => singleStore.getProfile().settings.fastAnimations);
   return fast ? 0.45 : 1;
+}
+
+/** The current glitch event with its countdown, null when everything is normal. */
+export function useGlitch(): { glitch: ActiveGlitch; active: boolean; leftMs: number } | null {
+  const session = useContext(CasinoContext);
+  const { run } = useCasino();
+  const glitch = run.status === 'running' ? run.glitch : null;
+  const [playMs, setPlayMs] = useState(() => session.getPlayMs());
+  useEffect(() => {
+    if (!glitch) return;
+    const update = () => setPlayMs(session.getPlayMs());
+    update();
+    const id = window.setInterval(update, 250);
+    return () => window.clearInterval(id);
+  }, [glitch?.id, session]);
+  if (!glitch || playMs >= glitch.endsAt) return null;
+  return { glitch, active: playMs >= glitch.startsAt, leftMs: glitch.endsAt - Math.max(playMs, glitch.startsAt) };
 }
 
 /** Remaining level time in ms, refreshed ~10× per second. */

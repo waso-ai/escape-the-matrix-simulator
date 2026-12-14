@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Clock, RotateCcw, ShoppingBag, Skull, Sparkles, Trophy } from 'lucide-react';import { useEffect, useMemo, type ReactNode } from 'react';
+import { Clock, RotateCcw, ShoppingBag, Skull, Sparkles, Trophy } from 'lucide-react';
+import { useEffect, useMemo, type ReactNode } from 'react';
 import type { LevelSummary } from '../session/types';
 import { GAME_META } from '../shared/games';
 import { getLevel } from '../shared/levels';
@@ -50,7 +51,7 @@ export function LevelSummaryOverlay({ summary, primary, secondary, note }: Props
         >
           <div className="absolute inset-0 bg-black/85 backdrop-blur-md" />
           {won && (
-            <>
+            <div className="pointer-events-none fixed inset-0 overflow-hidden">
               <motion.div
                 className="absolute left-1/2 top-1/2 h-[160vmax] w-[160vmax] -translate-x-1/2 -translate-y-1/2 opacity-35"
                 style={{
@@ -73,7 +74,7 @@ export function LevelSummaryOverlay({ summary, primary, secondary, note }: Props
                   <CoinIcon size={c.s} />
                 </motion.div>
               ))}
-            </>
+            </div>
           )}
 
           <motion.div
@@ -113,8 +114,8 @@ export function LevelSummaryOverlay({ summary, primary, secondary, note }: Props
                 { label: 'Zeit', value: formatClock(summary.timeUsedMs), sub: `von ${formatClock(summary.timeLimitMs)}` },
                 { label: 'Runden', value: String(summary.rounds), sub: `Start ${formatCoins(summary.startCapital)}` },
               ].map((s) => (
-                <div key={s.label} className="rounded-2xl border border-line bg-black/30 p-3">
-                  <div className="text-[10px] uppercase tracking-[0.16em] text-faint">{s.label}</div>
+                <div key={s.label} className="rounded-2xl border border-line bg-black/30 p-3 max-sm:p-2.5">
+                  <div className="text-xs text-muted">{s.label}</div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-text">{s.value}</div>
                   <div className="font-mono text-[11px] text-faint">{s.sub}</div>
                 </div>
@@ -168,7 +169,7 @@ export function LevelSummaryOverlay({ summary, primary, secondary, note }: Props
               >
                 <Skull size={26} className="shrink-0 text-lose" />
                 <div className="text-sm">
-                  <div className="font-display text-base font-black text-lose">Hardcore: Zurück zu Level 1</div>
+                  <div className="font-display text-base font-black text-lose">Rote Pille: Du wachst bei Level 1 auf</div>
                   <div className="text-muted">Der Run beginnt von vorne, Spiele werden neu freigeschaltet. Tokens und Upgrades bleiben dir.</div>
                 </div>
               </motion.div>

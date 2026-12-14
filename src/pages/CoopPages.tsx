@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, Check, Copy, Crown, Link2, Loader2, LogOut, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../components/Button';
-import { HardcoreToggle } from '../components/HardcoreToggle';
+import { PillChoice } from '../components/PillChoice';
 import { PlayersPanel } from '../components/PlayersPanel';
 import { QuestPanel } from '../components/QuestPanel';
 import { TokenIcon } from '../components/TokenIcon';
@@ -10,7 +10,7 @@ import { UpgradeShop } from '../components/UpgradeShop';
 import { useRemote, useRoom } from '../hooks/useCasino';
 import { savedPlayerName } from '../session/RemoteSession';
 import { getLevel } from '../shared/levels';
-import { COOP_QUESTS, levelQuestDef, rewardWithBonus } from '../shared/quests';
+import { COOP_QUESTS, levelQuestDef, rewardWithBonus, tokenPct } from '../shared/quests';
 import { computeEffects } from '../shared/upgrades';
 import { formatCoins } from '../systems/EconomySystem';
 import { ShopHero } from './SoloShop';
@@ -137,8 +137,8 @@ function coopQuestRows(room: ReturnType<typeof useRoom>) {
   const fx = computeEffects(room.upgrades);
   const lq = levelQuestDef(room.levelIndex, getLevel(room.levelIndex).name);
   return [
-    { def: lq, reward: rewardWithBonus(lq.reward + fx.levelBonusTokens, fx.questTokenPct) },
-    ...COOP_QUESTS.map((def) => ({ def, state: room.quests[def.id], reward: rewardWithBonus(def.reward, fx.questTokenPct) })),
+    { def: lq, reward: rewardWithBonus(lq.reward + fx.levelBonusTokens, tokenPct(fx, room.hardcore)) },
+    ...COOP_QUESTS.map((def) => ({ def, state: room.quests[def.id], reward: rewardWithBonus(def.reward, tokenPct(fx, room.hardcore)) })),
   ];
 }
 
@@ -170,7 +170,7 @@ export function CoopRoom({ onLeave }: { onLeave: () => void }) {
             </div>
           </div>
           <div className="mt-4">
-            <HardcoreToggle coop on={room.hardcore} onChange={(v) => remote.setHardcore(v)} best={room.hardcoreBest} />
+            <PillChoice coop red={room.hardcore} levelIndex={room.levelIndex} onChange={(v) => remote.setHardcore(v)} best={room.hardcoreBest} />
           </div>
           <div className="mt-6">
             <ReadyBar label="Gemeinsamen Run starten" minPlayers={2} />
@@ -272,7 +272,7 @@ export function CoopShop({ onLeave }: { onLeave: () => void }) {
           }}
         />
         <div className="flex flex-col gap-4">
-          <HardcoreToggle coop on={room.hardcore} onChange={(v) => remote.setHardcore(v)} best={room.hardcoreBest} />
+          <PillChoice coop red={room.hardcore} levelIndex={room.levelIndex} onChange={(v) => remote.setHardcore(v)} best={room.hardcoreBest} />
           <PlayersPanel />
           <QuestPanel title="Gemeinsame Quests" rows={coopQuestRows(room)} />
         </div>

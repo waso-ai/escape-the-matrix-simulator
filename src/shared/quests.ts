@@ -132,6 +132,14 @@ export function activeSoloQuests(states: QuestStates, highestLevelIndex: number)
   return out;
 }
 
+/** The red pill: a failed level sends you back to level 1, but every quest pays more. */
+export const RED_PILL_TOKEN_PCT = 50;
+
+/** Token bonus from upgrades and the red pill together. */
+export function tokenPct(fx: { questTokenPct: number }, redPill: boolean): number {
+  return fx.questTokenPct + (redPill ? RED_PILL_TOKEN_PCT : 0);
+}
+
 export function rewardWithBonus(base: number, questTokenPct: number): number {
   return Math.round(base * (1 + questTokenPct / 100));
 }

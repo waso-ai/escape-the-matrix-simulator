@@ -2,6 +2,7 @@ import { Settings, Users } from 'lucide-react';
 import { useCasino } from '../hooks/useCasino';
 import { formatCompact } from '../systems/EconomySystem';
 import { BalanceDisplay } from './BalanceDisplay';
+import { GlitchStrip } from './GlitchStrip';
 import { LevelBadge } from './LevelBadge';
 import { LevelProgress } from './LevelProgress';
 import { TokenIcon } from './TokenIcon';
@@ -69,6 +70,7 @@ export function Navbar({ onHome, onSettings, tokens, coopCode }: Props) {
           </button>
         </div>
       </div>
+      <GlitchStrip />
     </header>
   );
 }

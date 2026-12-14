@@ -2,7 +2,7 @@ import { Target } from 'lucide-react';
 import { useCasino } from '../hooks/useCasino';
 import { useIsPhone } from '../hooks/useMedia';
 import { formatCoins } from '../systems/EconomySystem';
-import { HardcoreBadge } from './HardcoreToggle';
+import { RedPillBadge } from './PillChoice';
 import { LevelBadge } from './LevelBadge';
 import { LevelProgress } from './LevelProgress';
 import { TimerDisplay } from './TimerDisplay';
@@ -37,7 +37,7 @@ export function LevelHud() {
         <div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-muted">
             Level {level.id} · {view.mode === 'multi' ? 'Koop' : 'Solo'}
-            {view.hardcore && <HardcoreBadge />}
+            {view.hardcore && <RedPillBadge />}
           </div>
           <div className="font-display text-2xl font-black" style={{ color: 'var(--level-accent)' }}>
             {level.name}

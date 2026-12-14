@@ -59,6 +59,7 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
     : [];
 
   const worldProps = {
+    levelIndex: view.level.index,
     highestLevelIndex: view.highestLevelIndex,
     newGames,
     others,

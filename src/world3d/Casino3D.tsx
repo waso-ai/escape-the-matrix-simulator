@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Lock, Maximize2, Minimize2, MousePointer2 } from 'lucide-react';
 import { BalanceDisplay } from '../components/BalanceDisplay';
+import { GlitchStrip } from '../components/GlitchStrip';
 import { TimerDisplay } from '../components/TimerDisplay';
 import { useCasino } from '../hooks/useCasino';
 import { formatCoins } from '../systems/EconomySystem';
@@ -25,6 +26,7 @@ const POS_KEY = 'escape-matrix:floor-pos';
 const YAW_KEY = 'escape-matrix:floor-yaw';
 
 interface Props {
+  levelIndex: number;
   highestLevelIndex: number;
   newGames: GameId[];
   others: OtherAvatar[];
@@ -64,7 +66,7 @@ export function webglAvailable() {
 }
 
 /** First-person 3D casino: walk at eye height, only your hands are visible. */
-export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove, fallback }: Props) {
+export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEnter, onMove, fallback }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const meDotRef = useRef<SVGGElement>(null);
@@ -132,7 +134,7 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
     renderer.toneMappingExposure = 1.15;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-    const world = buildCasinoScene();
+    const world = buildCasinoScene(levelIndex);
     world.setUnlocks(live.current.highestLevelIndex, live.current.newGames);
     const camera = new THREE.PerspectiveCamera(72, 16 / 9, 0.03, 80);
     camera.rotation.order = 'YXZ';
@@ -436,6 +438,11 @@ export function Casino3D({ highestLevelIndex, newGames, others, onEnter, onMove,
           </div>
         )}
 
+        {immersive && (
+          <div className="absolute inset-x-0 top-[3.75rem] z-10 mx-auto w-fit min-w-72 max-w-[92vw] overflow-hidden rounded-xl">
+            <GlitchStrip />
+          </div>
+        )}
         {/* crosshair */}
         <div className="pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 shadow-[0_0_6px_rgb(0_0_0)]" />
 

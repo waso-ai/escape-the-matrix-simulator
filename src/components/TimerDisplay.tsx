@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion';
-import { Timer } from 'lucide-react';
+import { Snowflake, Timer } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { isActive } from '../shared/glitch';
 import { useCasino, useTimeLeft } from '../hooks/useCasino';
 import { sfx } from '../systems/SoundSystem';
 
@@ -16,7 +17,7 @@ export function formatClock(ms: number) {
  * shaking red with a ring for the last 10 seconds.
  */
 export function TimerDisplay({ size = 'lg' }: { size?: 'lg' | 'sm' }) {
-  const { run } = useCasino();
+  const { session, run } = useCasino();
   const left = useTimeLeft();
   const running = run.status === 'running';
   const pct = run.timeLimitMs > 0 ? left / run.timeLimitMs : 0;
@@ -30,7 +31,8 @@ export function TimerDisplay({ size = 'lg' }: { size?: 'lg' | 'sm' }) {
     lastSecond.current = sec;
   }, [left, crit]);
 
-  const color = crit ? '#ff5a6e' : warn ? '#ffb347' : 'var(--level-accent)';
+  const frozen = running && run.glitch?.kind === 'freeze' && isActive(run.glitch, session.getPlayMs());
+  const color = frozen ? '#7fdcff' : crit ? '#ff5a6e' : warn ? '#ffb347' : 'var(--level-accent)';
   const R = size === 'lg' ? 34 : 15;
   const C = 2 * Math.PI * R;
   const box = size === 'lg' ? 84 : 38;
@@ -61,11 +63,11 @@ export function TimerDisplay({ size = 'lg' }: { size?: 'lg' | 'sm' }) {
       </svg>
       {size === 'lg' ? (
         <div className="absolute left-4 top-2.5 flex h-[84px] w-[84px] items-center justify-center">
-          <Timer size={20} style={{ color }} />
+          {frozen ? <Snowflake size={22} style={{ color }} /> : <Timer size={20} style={{ color }} />}
         </div>
       ) : null}
       <div>
-        {size === 'lg' && <div className="text-[11px] uppercase tracking-[0.2em] text-muted">{running ? 'Restzeit' : 'Zeitlimit'}</div>}
+        {size === 'lg' && <div className="text-[11px] uppercase tracking-[0.2em] text-muted">{frozen ? 'Eingefroren' : running ? 'Restzeit' : 'Zeitlimit'}</div>}
         <div
           className={`font-mono font-bold tabular ${size === 'lg' ? 'text-4xl' : 'text-base'}`}
           style={{ color, textShadow: crit ? '0 0 18px rgb(255 90 110 / 0.8)' : undefined }}

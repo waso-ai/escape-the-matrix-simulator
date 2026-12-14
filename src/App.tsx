@@ -1,10 +1,13 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { Pause } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { CodeRain } from './components/CodeRain';
+import { GlitchFlash } from './components/GlitchStrip';
 import { LevelSummaryOverlay } from './components/LevelSummaryOverlay';
 import { Navbar } from './components/Navbar';
 import { QuestToasts, type Toast } from './components/QuestToasts';
 import { SettingsModal } from './components/SettingsModal';
+import { Ending, Intro } from './components/Story';
 import { Tutorial } from './components/Tutorial';
 import { UnlockOverlay } from './components/UnlockOverlay';
 import { GAMES, getGame } from './data/games';
@@ -17,7 +20,8 @@ import { SoloShop } from './pages/SoloShop';
 import { remoteSession } from './session/RemoteSession';
 import { singleStore } from './session/SingleStore';
 import type { GameId } from './shared/games';
-import { getLevel } from './shared/levels';
+import { ESCAPE_LEVEL_INDEX, getLevel } from './shared/levels';
+import { rainOpacity } from './world/cracks';
 
 type Screen = 'menu' | 'floor' | 'game' | 'shop' | 'coop';
 
@@ -119,6 +123,12 @@ export default function App() {
   const markUnlockSeen = (id: GameId) => (inCoop ? setCoopSeenUnlocks((s) => [...(s ?? []), id]) : solo.markUnlockSeen(id));
   const newGames = GAMES.filter((g) => g.unlockLevel === highest && highest > 0).map((g) => g.id);
 
+  // ---------- story ----------
+  const summary = inCoop ? (room.phase === 'summary' ? room.summary : null) : solo.summary;
+  const [endingSeen, setEndingSeen] = useState(0);
+  const showEnding = !!summary?.won && summary.levelIndex === ESCAPE_LEVEL_INDEX && endingSeen !== summary.id;
+  const showIntro = !inCoop && screen === 'menu' && !profile.introSeen;
+
   // ---------- navigation ----------
   const startSolo = () => {
     solo.startLevel();
@@ -197,6 +207,7 @@ export default function App() {
     <CasinoContext.Provider value={session}>
       <div className="relative min-h-screen">
         <div className="ambient" />
+        <CodeRain opacity={rainOpacity(level.index)} className="!fixed inset-0 z-0" />
         <div className="relative z-10">
           <Navbar onHome={goMenu} onSettings={() => setSettingsOpen(true)} tokens={tokens} coopCode={room?.code} />
           {inCoop && remote.status !== 'open' && (
@@ -228,7 +239,7 @@ export default function App() {
         {/* Solo result */}
         {!inCoop && (
           <LevelSummaryOverlay
-            summary={solo.summary}
+            summary={showEnding ? null : solo.summary}
             primary={
               solo.summary?.won
                 ? {
@@ -262,7 +273,7 @@ export default function App() {
         {/* Co-op result */}
         {inCoop && (
           <LevelSummaryOverlay
-            summary={room.phase === 'summary' ? room.summary : null}
+            summary={showEnding ? null : summary}
             primary={{
               label: room.summary?.won ? 'Gemeinsam zum Shop' : room.summary?.hardcoreReset ? 'Zum Shop · neu bei Level 1' : 'Zum Shop & neuer Versuch',
               onClick: () => {
@@ -287,6 +298,12 @@ export default function App() {
             }
           }}
         />
+
+        <AnimatePresence>
+          {showIntro && <Intro key="intro" onDone={(red) => solo.finishIntro(red)} />}
+          {showEnding && <Ending key="ending" coop={inCoop} onDone={() => setEndingSeen(summary!.id)} />}
+        </AnimatePresence>
+        <GlitchFlash signal={`${level.index}:${view.run.glitch?.id ?? 0}:${view.run.status === 'running'}`} />
 
         <Tutorial place={soloInCasino && view.run.status === 'running' ? (screen === 'game' ? 'game' : 'floor') : null} />
 

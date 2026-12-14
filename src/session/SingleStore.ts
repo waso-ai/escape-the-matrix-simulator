@@ -5,6 +5,7 @@ import {
   applyQuestEvent,
   levelQuestDef,
   rewardWithBonus,
+  tokenPct,
   type QuestDef,
   type QuestEvent,
   type QuestStates,
@@ -14,9 +15,12 @@ import {
   openWagerOf,
   startRun,
   timeLeftMs,
+  upgradeRun,
   type RunState,
   type SettleOutcome,
 } from '../shared/run';
+import { GLITCHES, glitchText } from '../shared/glitch';
+import { cryptoRng } from '../shared/rng';
 import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
 import { RunRuntime } from '../shared/runtime';
 import {
@@ -64,6 +68,8 @@ export interface Profile {
   hardcoreBest: number;
   /** The guided tour was finished or skipped. */
   tutorialDone: boolean;
+  /** The story intro was shown (or skipped). */
+  introSeen: boolean;
 }
 
 export interface QuestToast {
@@ -91,8 +97,11 @@ function freshProfile(settings?: Settings): Profile {
     hardcore: false,
     hardcoreBest: 0,
     tutorialDone: false,
+    introSeen: false,
   };
 }
+
+const played = (p: Profile) => (p.stats?.rounds ?? 0) > 0 || p.highestLevelIndex > 0;
 
 function loadProfile(): Profile {
   try {
@@ -101,14 +110,15 @@ function loadProfile(): Profile {
     const p = JSON.parse(raw) as Profile;
     if (p?.version !== 2 || typeof p.levelIndex !== 'number' || typeof p.tokens !== 'number') return freshProfile();
     const base = freshProfile();
-    const run = p.run && typeof p.run.balance === 'number' ? { ...p.run, open: {} } : null; // open rounds are lost on reload
+    const run = p.run && typeof p.run.balance === 'number' ? { ...upgradeRun(p.run), open: {} } : null; // open rounds are lost on reload
     return {
       ...base,
       ...p,
       stats: { ...base.stats, ...p.stats },
       settings: { ...base.settings, ...p.settings },
       // Profiles from before the tutorial existed: whoever has played doesn't need it.
-      tutorialDone: p.tutorialDone ?? ((p.stats?.rounds ?? 0) > 0 || p.highestLevelIndex > 0),
+      tutorialDone: p.tutorialDone ?? played(p),
+      introSeen: p.introSeen ?? played(p),
       run,
     };
   } catch {
@@ -235,7 +245,7 @@ class SingleStore implements CasinoSession {
   private runtime(): RunRuntime | null {
     const run = this.profile.run;
     if (!run) return (this.rt = null);
-    if (!this.rt) this.rt = new RunRuntime(run, computeEffects(this.profile.upgrades));
+    if (!this.rt) this.rt = new RunRuntime(run, computeEffects(this.profile.upgrades), this.profile.highestLevelIndex);
     return this.rt;
   }
 
@@ -248,14 +258,17 @@ class SingleStore implements CasinoSession {
     const rt = this.runtime();
     if (!this.clockActive || this.tutorialStep !== null || !run || !rt || run.status !== 'running') return;
     // Some phones freeze a page without telling it: a huge gap means nobody was playing.
-    const events = rt.setElapsed(run.elapsedMs + (delta > 3000 ? 0 : delta));
+    const { events, glitch } = rt.setPlayTime(run.playMs + (delta > 3000 ? 0 : delta));
+    const glitchOver = !!run.glitch && !rt.run.glitch;
     this.profile = { ...this.profile, run: rt.run };
+    if (glitch) this.pushInfo('info', `Glitch: ${GLITCHES[glitch.kind].title}. ${glitchText(glitch)}`);
     if (events.length) {
       this.handleEvents(events);
       this.finishLevel();
       this.emit();
       return;
     }
+    if (glitch || glitchOver) return this.emit();
     // Pure clock ticks don't re-render the whole app; only clock subscribers are notified.
     if (now - this.lastPersist > 1000) this.persist();
     this.clockListeners.forEach((l) => l());
@@ -263,13 +276,15 @@ class SingleStore implements CasinoSession {
 
   getTimeLeft = () => timeLeftMs(this.profile.run ?? this.view.run);
 
+  getPlayMs = () => this.profile.run?.playMs ?? 0;
+
   // ---------- CasinoSession ----------
   async play(input: RoundInput, wager: number): Promise<RoundView | null> {
     const rt = this.runtime();
     if (!rt) return null;
     this.closeRounds(input.game); // a round that was never finished
     const tx = newTxId('s');
-    const res = rt.play(tx, PLAYER, wager, input, this.profile.highestLevelIndex, Date.now());
+    const res = rt.play(tx, PLAYER, wager, input, Date.now());
     if (!res.ok) return null;
     this.profile = { ...this.profile, run: rt.run };
     this.emit();
@@ -327,6 +342,7 @@ class SingleStore implements CasinoSession {
       this.pushFeed(out.game, out.wager, out.returned, out.run.balance);
       if (out.cashback > 0) this.pushInfo('bonus', `Cashback: ${out.cashback} Coins zurück`, out.cashback);
       if (out.streakBonus > 0) this.pushInfo('bonus', `Lucky Streak! +${out.streakBonus} Coins`, out.streakBonus);
+      if (out.glitchBonus !== 0) this.pushInfo('bonus', out.glitchBonus > 0 ? `Glitch: +${out.glitchBonus} Coins` : `Glitch: Gewinn halbiert (${out.glitchBonus} Coins)`, out.glitchBonus);
       this.handleEvents(out.events);
       if (out.run.status !== 'running') this.finishLevel();
     }
@@ -358,7 +374,7 @@ class SingleStore implements CasinoSession {
   }
 
   private award(def: QuestDef, base: number) {
-    const reward = rewardWithBonus(base, computeEffects(this.profile.upgrades).questTokenPct);
+    const reward = rewardWithBonus(base, tokenPct(computeEffects(this.profile.upgrades), this.profile.hardcore));
     this.profile = { ...this.profile, tokens: this.profile.tokens + reward, tokensEarned: this.profile.tokensEarned + reward };
     this.levelLog.push({ def, reward });
     this.toasts = [...this.toasts, { id: ++this.toastId, title: def.title, reward }];
@@ -428,7 +444,7 @@ class SingleStore implements CasinoSession {
     const cur = this.profile.run;
     if (cur && cur.status === 'running') return;
     const fx = computeEffects(this.profile.upgrades, this.profile.stock);
-    const run = startRun(createRun(this.profile.levelIndex, fx, Math.random));
+    const run = startRun(createRun(this.profile.levelIndex, fx, Math.random), cryptoRng);
     this.rt = null;
     this.profile = { ...this.profile, run, stock: consumeStock(this.profile.stock) };
     this.summary = null;
@@ -485,10 +501,21 @@ class SingleStore implements CasinoSession {
     this.emit();
   }
 
-  /** Switch hardcore mode — only between levels, never during a running attempt. */
+  /**
+   * Blue pill (normal) or red pill (hardcore) — only between levels. The red pill always
+   * starts at level 1, so taking it later begins a new run.
+   */
   setHardcore(on: boolean) {
     if (this.profile.run?.status === 'running' || this.profile.hardcore === on) return;
-    this.profile = { ...this.profile, hardcore: on };
+    this.profile = on
+      ? { ...this.profile, hardcore: true, levelIndex: 0, highestLevelIndex: 0, run: null }
+      : { ...this.profile, hardcore: false };
+    this.emit();
+  }
+
+  finishIntro(redPill: boolean) {
+    this.profile = { ...this.profile, introSeen: true };
+    this.setHardcore(redPill);
     this.emit();
   }
 

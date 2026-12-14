@@ -6,9 +6,11 @@
  * Money flow: bet() debits the stake immediately, raise() adds stake to an open round,
  * settle() credits the payout once. Every transaction id can be settled only once.
  */
-import { GAME_BY_ID, type GameId } from './games.ts';
+import { GAME_BY_ID, GAME_META, type GameId } from './games.ts';
+import { advanceClock, firstGlitchAt, glitchBonus, isActive, type ActiveGlitch, type GlitchClock } from './glitch.ts';
 import { LEVEL_TIME_MS, getLevel } from './levels.ts';
 import type { QuestEvent } from './quests.ts';
+import { cryptoRng, type Rng } from './rng.ts';
 import type { Effects } from './upgrades.ts';
 
 export type RunStatus = 'ready' | 'running' | 'won' | 'failed';
@@ -17,9 +19,11 @@ export interface OpenRound {
   wager: number;
   game: GameId;
   player: string;
+  /** The glitch that was active when the round started. */
+  glitch?: ActiveGlitch;
 }
 
-export interface RunState {
+export interface RunState extends GlitchClock {
   levelIndex: number;
   status: RunStatus;
   failReason?: 'time' | 'bust';
@@ -41,6 +45,11 @@ export interface RunState {
   winStreak: number;
   cashbackTotal: number;
   streakBonusTotal: number;
+  /** Sum of all glitch bonuses and the last one (so the UI can show it). */
+  glitchTotal: number;
+  lastGlitchBonus: { n: number; amount: number } | null;
+  /** Id of the 'refund' glitch that has already been used up. */
+  refundedGlitch: number;
 }
 
 export function createRun(levelIndex: number, fx: Effects, rand: () => number): RunState {
@@ -67,11 +76,26 @@ export function createRun(levelIndex: number, fx: Effects, rand: () => number): 
     winStreak: 0,
     cashbackTotal: 0,
     streakBonusTotal: 0,
+    playMs: 0,
+    glitch: null,
+    nextGlitchAt: null,
+    glitchCount: 0,
+    glitchTotal: 0,
+    lastGlitchBonus: null,
+    refundedGlitch: 0,
   };
 }
 
-export function startRun(run: RunState): RunState {
-  return run.status === 'ready' ? { ...run, status: 'running' } : run;
+/** Runs saved before the glitch events existed get the missing fields. */
+export function upgradeRun(run: RunState): RunState {
+  if (typeof run.playMs === 'number') return run;
+  return { ...run, playMs: run.elapsedMs, glitch: null, nextGlitchAt: run.elapsedMs + firstGlitchAt(cryptoRng), glitchCount: 0, glitchTotal: 0, lastGlitchBonus: null, refundedGlitch: 0 };
+}
+
+/** Start the level. With `glitchRng` the first glitch event is scheduled, without it there are none. */
+export function startRun(run: RunState, glitchRng?: Rng): RunState {
+  if (run.status !== 'ready') return run;
+  return { ...run, status: 'running', nextGlitchAt: glitchRng ? firstGlitchAt(glitchRng) : null };
 }
 
 export function openWagerOf(run: RunState, player?: string): number {
@@ -92,7 +116,7 @@ export function placeBet(run: RunState, tx: string, wager: number, game: GameId,
   const balance = run.balance - wager;
   return {
     ok: true,
-    run: { ...run, balance, minBalance: Math.min(run.minBalance, balance), open: { ...run.open, [tx]: { wager, game, player } } },
+    run: { ...run, balance, minBalance: Math.min(run.minBalance, balance), open: { ...run.open, [tx]: { wager, game, player, ...(isActive(run.glitch, run.playMs) ? { glitch: run.glitch } : {}) } } },
   };
 }
 
@@ -119,6 +143,8 @@ export interface SettleOutcome {
   returned: number;
   cashback: number;
   streakBonus: number;
+  /** Extra coins from a glitch event (negative: halved win). */
+  glitchBonus: number;
   game?: GameId;
   player?: string;
   events: QuestEvent[];
@@ -126,7 +152,7 @@ export interface SettleOutcome {
 
 export function settleBet(run: RunState, tx: string, returnedRaw: number, fx: Effects): SettleOutcome {
   const round = run.open[tx];
-  const empty: SettleOutcome = { run, ok: false, wager: 0, returned: 0, cashback: 0, streakBonus: 0, events: [] };
+  const empty: SettleOutcome = { run, ok: false, wager: 0, returned: 0, cashback: 0, streakBonus: 0, glitchBonus: 0, events: [] };
   if (!round) return empty;
   const { [tx]: _, ...rest } = run.open;
   const closed = [...run.closed.slice(-199), tx];
@@ -134,7 +160,10 @@ export function settleBet(run: RunState, tx: string, returnedRaw: number, fx: Ef
 
   const cap = Math.floor(round.wager * GAME_BY_ID[round.game].maxMultiplier);
   const returned = Math.max(0, Math.min(cap, Math.floor(Number.isFinite(returnedRaw) ? returnedRaw : 0)));
-  const cashback = returned < round.wager ? Math.floor(((round.wager - returned) * fx.cashbackPct) / 100) : 0;
+  const g = round.glitch;
+  const bonus = !g || (g.kind === 'refund' && run.refundedGlitch === g.id) ? 0 : glitchBonus(g, round.game, round.wager, returned, run.baseStartCapital);
+  const refunded = g?.kind === 'refund' && bonus > 0;
+  const cashback = returned < round.wager && !refunded ? Math.floor(((round.wager - returned) * fx.cashbackPct) / 100) : 0;
 
   let winStreak = run.winStreak;
   if (returned > round.wager) winStreak += 1;
@@ -143,7 +172,7 @@ export function settleBet(run: RunState, tx: string, returnedRaw: number, fx: Ef
     ? Math.floor((run.baseStartCapital * fx.streakBonusPct) / 100)
     : 0;
 
-  const balance = run.balance + returned + cashback + streakBonus;
+  const balance = run.balance + returned + cashback + streakBonus + bonus;
   const next: RunState = {
     ...run,
     open: rest,
@@ -154,6 +183,9 @@ export function settleBet(run: RunState, tx: string, returnedRaw: number, fx: Ef
     winStreak,
     cashbackTotal: run.cashbackTotal + cashback,
     streakBonusTotal: run.streakBonusTotal + streakBonus,
+    ...(bonus !== 0 ? { glitchTotal: run.glitchTotal + bonus, lastGlitchBonus: { n: (run.lastGlitchBonus?.n ?? 0) + 1, amount: bonus } } : {}),
+    // The refund is a one-off: the event is over once it has been used.
+    ...(refunded ? { refundedGlitch: g.id, glitch: run.glitch?.id === g.id ? null : run.glitch } : {}),
   };
   const events: QuestEvent[] = [
     { type: 'round', game: round.game, wager: round.wager, returned },
@@ -161,7 +193,18 @@ export function settleBet(run: RunState, tx: string, returnedRaw: number, fx: Ef
   ];
   const ended = checkEnd(next);
   events.push(...ended.events);
-  return { run: ended.run, ok: true, wager: round.wager, returned, cashback, streakBonus, game: round.game, player: round.player, events };
+  return { run: ended.run, ok: true, wager: round.wager, returned, cashback, streakBonus, glitchBonus: bonus, game: round.game, player: round.player, events };
+}
+
+/**
+ * Move the real play clock to `playMs`: starts and ends glitch events and lets the level
+ * clock follow (it stands still while time is frozen).
+ */
+export function setPlayTime(run: RunState, playMs: number, highestLevelIndex: number, rng: Rng = cryptoRng): { run: RunState; events: QuestEvent[] } {
+  if (run.status !== 'running') return { run, events: [] };
+  const games = GAME_META.filter((g) => g.unlockLevel <= highestLevelIndex).map((g) => g.id);
+  const clock = advanceClock(run, playMs, games, rng);
+  return setElapsed({ ...run, ...clock, elapsedMs: run.elapsedMs }, clock.elapsedMs);
 }
 
 /** Advance the clock (singleplayer) — returns a failed run once time is up. */

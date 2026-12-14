@@ -8,6 +8,7 @@
  *   finish() credits the payout once the player has seen the animation
  */
 import { GAME_BY_ID, type GameId } from './games.ts';
+import type { ActiveGlitch } from './glitch.ts';
 import { cryptoRng, type Rng } from './rng.ts';
 import {
   abandonRound,
@@ -23,7 +24,7 @@ import {
   type RoundView,
 } from './rounds.ts';
 import type { QuestEvent } from './quests.ts';
-import { placeBet, raiseBet, setElapsed, settleBet, type RunState, type SettleOutcome } from './run.ts';
+import { placeBet, raiseBet, setPlayTime, settleBet, type RunState, type SettleOutcome } from './run.ts';
 import type { Effects } from './upgrades.ts';
 
 /** Plinko balls may overlap; every other game has one round at a time. */
@@ -39,8 +40,14 @@ export class RunRuntime {
   rngFor: (game: GameId, n: number) => Rng;
   played: Partial<Record<GameId, number>>;
   rngs: Map<string, Rng>;
+  /** Decides when and which glitch events happen (seeded in the daily challenge). */
+  glitchRng: Rng;
+  /** Games up to this level can be played (and picked by glitch events). */
+  highestLevelIndex: number;
 
-  constructor(run: RunState, fx: Effects, rngFor: (game: GameId, n: number) => Rng = () => cryptoRng) {
+  constructor(run: RunState, fx: Effects, highestLevelIndex: number, rngFor: (game: GameId, n: number) => Rng = () => cryptoRng, glitchRng: Rng = cryptoRng) {
+    this.highestLevelIndex = highestLevelIndex;
+    this.glitchRng = glitchRng;
     this.run = run;
     this.fx = fx;
     this.rngFor = rngFor;
@@ -49,20 +56,21 @@ export class RunRuntime {
     this.rngs = new Map();
   }
 
-  /** Set the level clock. Time-out fails the level and voids all open rounds. */
-  setElapsed(ms: number): QuestEvent[] {
-    const { run, events } = setElapsed(this.run, ms);
+  /** Set the play clock (real ms since the level started). Time-out fails the level and voids all open rounds. */
+  setPlayTime(ms: number): { events: QuestEvent[]; glitch: ActiveGlitch | null } {
+    const before = this.run.glitchCount;
+    const { run, events } = setPlayTime(this.run, ms, this.highestLevelIndex, this.glitchRng);
     this.run = run;
     if (run.status !== 'running') this.clear();
-    return events;
+    return { events, glitch: run.status === 'running' && run.glitchCount !== before ? run.glitch : null };
   }
 
-  play(tx: string, player: string, wager: number, rawInput: unknown, highestLevelIndex: number, now: number): PlayResult {
+  play(tx: string, player: string, wager: number, rawInput: unknown, now: number): PlayResult {
     const existing = this.rounds.get(tx);
     if (existing && this.run.open[tx]?.player === player) return { ok: true, view: viewRound(tx, existing) }; // retried message
     const input = parseInput(rawInput, wager);
     if (typeof input === 'string') return { ok: false, reason: input };
-    if (GAME_BY_ID[input.game].unlockLevel > highestLevelIndex) return { ok: false, reason: 'Spiel gesperrt' };
+    if (GAME_BY_ID[input.game].unlockLevel > this.highestLevelIndex) return { ok: false, reason: 'Spiel gesperrt' };
     if (this.roundsOf(player, input.game).length >= maxOpen(input.game)) return { ok: false, reason: 'Es läuft schon eine Runde' };
     const bet = placeBet(this.run, tx, wager, input.game, player);
     if (!bet.ok) return bet;
