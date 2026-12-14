@@ -12,7 +12,7 @@ export type AchievementEvent =
   /** One of my own rounds is over. `allIn`: the stake was everything I had, `glitch`: started during an event. */
   | { type: 'round'; game: GameId; wager: number; returned: number; data: RoundData; allIn: boolean; glitch: boolean }
   | { type: 'level'; mode: PlayMode; won: boolean; levelIndex: number; red: boolean; minBalance: number; timeUsedMs: number; players: number }
-  | { type: 'daily'; rank: number }
+  | { type: 'daily'; rank: number; won: boolean }
   | { type: 'quest' }
   | { type: 'cosmetics'; owned: number };
 
@@ -66,8 +66,8 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'coop-1', title: 'Gemeinsam stärker', description: 'Schließe ein Level im Koop ab.', goal: 1, on: level((e) => e.mode === 'coop') },
   { id: 'coop-4', title: 'Volles Haus', description: 'Schließe ein Level zu viert ab.', goal: 1, unlocks: 'title:team', on: level((e) => e.mode === 'coop' && e.players >= 4) },
   { id: 'daily-5', title: 'Tagesgeschäft', description: 'Schließe 5 gewertete Tages-Challenges ab.', goal: 5, on: (e) => (e.type === 'daily' ? 1 : 0) },
-  { id: 'daily-top10', title: 'Tages-Challenge Top 10', description: 'Lande in der Tages-Challenge unter den besten 10.', goal: 1, on: (e) => (e.type === 'daily' && e.rank <= 10 ? 1 : 0) },
-  { id: 'daily-1', title: 'Platz 1', description: 'Führe nach deinem Versuch die Tages-Rangliste an.', goal: 1, unlocks: 'title:daily', on: (e) => (e.type === 'daily' && e.rank === 1 ? 1 : 0) },
+  { id: 'daily-top10', title: 'Tages-Challenge Top 10', description: 'Erreiche das Ziel der Tages-Challenge und lande unter den besten 10.', goal: 1, on: (e) => (e.type === 'daily' && e.won && e.rank <= 10 ? 1 : 0) },
+  { id: 'daily-1', title: 'Platz 1', description: 'Erreiche das Ziel der Tages-Challenge und übernimm Platz 1.', goal: 1, unlocks: 'title:daily', on: (e) => (e.type === 'daily' && e.won && e.rank === 1 ? 1 : 0) },
   { id: 'quests-15', title: 'Auftrag erledigt', description: 'Erfülle 15 Quests.', goal: 15, on: (e) => (e.type === 'quest' ? 1 : 0) },
   { id: 'collector', title: 'Garderobe', description: 'Besitze 12 Skins, Tischdesigns und Titel.', goal: 12, unlocks: 'title:one', on: (e) => (e.type === 'cosmetics' ? { set: e.owned } : 0) },
 ];

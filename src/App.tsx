@@ -244,7 +244,7 @@ export default function App() {
     <CasinoContext.Provider value={session}>
       <div className="relative min-h-screen">
         <div className="ambient" />
-        <CodeRain opacity={rainOpacity(level.index)} className="!fixed inset-0 z-0" />
+        <CodeRain opacity={rainOpacity(level.index) * (screen === 'game' ? 0.5 : 1)} className="!fixed inset-0 z-0" />
         <div className="relative z-10">
           <Navbar onHome={goMenu} onSettings={() => setSettingsOpen(true)} tokens={tokens} coopCode={inDaily ? undefined : room?.code} />
           {inCoop && remote.status !== 'open' && (

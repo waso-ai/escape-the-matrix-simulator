@@ -363,7 +363,7 @@ export default function SlotsGame() {
           <BetSelector value={bet} onChange={setBet} disabled={spinning} label="Einsatz pro Dreh" />
           <div className="flex justify-between text-sm text-muted max-md:text-xs">
             <span>5 Gewinnlinien · Einsatz in 5er-Schritten</span>
-            <span className="font-mono text-text">{fmt(lineBet)} / Linie</span>
+            <span className="shrink-0 whitespace-nowrap font-mono text-text">{fmt(lineBet)} / Linie</span>
           </div>
           {!canAfford && !spinning && (
             <p className="rounded-lg border border-lose/30 bg-lose/10 px-3 py-2 text-xs text-lose">

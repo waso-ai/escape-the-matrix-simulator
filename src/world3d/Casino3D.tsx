@@ -455,8 +455,8 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
       >
         {/* In fullscreen the page HUD is hidden behind the view — show the essentials here. */}
         {immersive && (
-          <div className="pointer-events-none absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-gold/30 bg-black/65 px-3 py-1.5 backdrop-blur-sm">
-            <span className="text-xs font-bold uppercase tracking-[0.18em]" style={{ color: 'var(--level-accent)' }}>
+          <div className="pointer-events-none absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-3 whitespace-nowrap rounded-2xl border border-gold/30 bg-black/65 px-3 py-1.5 backdrop-blur-sm max-md:gap-2 max-md:px-2">
+            <span className="text-xs font-bold uppercase tracking-[0.18em] max-md:hidden" style={{ color: 'var(--level-accent)' }}>
               Lvl {view.level.id} · {view.level.name}
             </span>
             <TimerDisplay size="sm" />
@@ -474,7 +474,7 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
         <div className="pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 shadow-[0_0_6px_rgb(0_0_0)]" />
 
         {/* minimap */}
-        <svg viewBox={`0 0 ${WORLD_W} ${WORLD_H}`} className="pointer-events-none absolute right-3 top-3 w-[22%] min-w-[110px] rounded-xl border border-gold/30 bg-black/55 backdrop-blur-sm">
+        <svg viewBox={`0 0 ${WORLD_W} ${WORLD_H}`} className={`pointer-events-none absolute right-3 top-3 w-[22%] min-w-[110px] rounded-xl border border-gold/30 bg-black/55 backdrop-blur-sm ${immersive ? 'max-md:top-28' : ''}`}>
           <rect x="34" y="34" width={WORLD_W - 68} height={WORLD_H - 68} fill="none" stroke="rgb(233 196 106 / 0.35)" strokeWidth="6" rx="20" />
           <line x1="34" x2="700" y1="324" y2="324" stroke="#8f1c2e" strokeWidth="10" />
           <line x1="900" x2={WORLD_W - 34} y1="324" y2="324" stroke="#8f1c2e" strokeWidth="10" />

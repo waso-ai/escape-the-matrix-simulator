@@ -669,9 +669,9 @@ test('Erfolge: jeder ist erreichbar, schaltet genau einmal frei und bringt gült
   for (const g of GAME_META) run(rnd({ game: g.id }));
   run(rnd({ returned: 10_000 }));
   run(rnd({}), 1000);
-  run({ type: 'daily', rank: 30 });
+  run({ type: 'daily', rank: 1, won: false });
   assert.ok(!order.includes('daily-top10'));
-  run({ type: 'daily', rank: 1 }, 4);
+  run({ type: 'daily', rank: 1, won: true }, 4);
   run({ type: 'quest' }, 15);
   run({ type: 'cosmetics', owned: 12 });
   assert.deepEqual([...order].sort(), ACHIEVEMENTS.map((a) => a.id).sort());

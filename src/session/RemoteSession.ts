@@ -258,7 +258,7 @@ class RemoteSession implements CasinoSession {
       case 'board':
         this.board = msg.board;
         this.emit();
-        if (this.room?.daily?.ranked && this.room.phase === 'summary' && msg.board.own && once(`daily:${msg.board.def.date}:${msg.board.own.entry.name}`)) singleStore.track({ type: 'daily', rank: msg.board.own.rank });
+        if (this.room?.daily?.ranked && this.room.phase === 'summary' && msg.board.own && once(`daily:${msg.board.def.date}:${msg.board.own.entry.name}`)) singleStore.track({ type: 'daily', rank: msg.board.own.rank, won: msg.board.own.entry.won });
         break;
       case 'ack': {
         const resolve = this.pending.get(msg.req);
