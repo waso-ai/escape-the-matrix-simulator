@@ -23,7 +23,7 @@ export function ActionDock({ children }: { children: ReactNode }) {
     };
   }, [phone]);
 
-  if (!phone) return <div className="panel flex flex-col gap-4 rounded-2xl p-5">{children}</div>;
+  if (!phone) return <div data-dock className="panel flex flex-col gap-4 rounded-2xl p-5">{children}</div>;
   return createPortal(
     <div
       ref={ref}

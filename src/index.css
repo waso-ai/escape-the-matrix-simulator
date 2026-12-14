@@ -45,6 +45,29 @@ body {
   overflow-x: hidden;
 }
 
+/* Every control on a phone is big enough for a finger. Small ones opt out with min-h-0 (and a larger hit area). */
+@layer base {
+  @media (max-width: 767px) {
+    button,
+    summary {
+      min-height: 2.75rem;
+    }
+  }
+}
+
+/* Tutorial: the part of the screen the current step talks about. */
+@keyframes tour-pulse {
+  50% {
+    box-shadow: 0 0 0 4px rgb(255 228 160 / 0.15), 0 0 34px rgb(233 196 106 / 0.5);
+  }
+}
+[data-tour='bet'] [data-tour='bet'],
+[data-tour='play'] [data-dock] {
+  border-radius: 1rem;
+  box-shadow: 0 0 0 2px rgb(255 228 160 / 0.8);
+  animation: tour-pulse 1.4s ease-in-out infinite;
+}
+
 /* Ambient casino light: two soft glows tinted by the current level. */
 .ambient {
   position: fixed;

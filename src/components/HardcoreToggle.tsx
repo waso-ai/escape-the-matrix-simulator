@@ -45,7 +45,7 @@ export function HardcoreToggle({ on, onChange, disabled, disabledReason, best = 
           sfx.click();
           onChange(!on);
         }}
-        className={`relative h-7 w-12 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${on ? 'border-lose/70 bg-lose/40' : 'border-line bg-white/5'}`}
+        className={`relative h-7 min-h-0 w-12 after:absolute after:-inset-2.5 after:content-[""] shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${on ? 'border-lose/70 bg-lose/40' : 'border-line bg-white/5'}`}
       >
         <span className={`absolute top-0.5 h-5.5 w-5.5 rounded-full transition-all ${on ? 'left-[22px] bg-lose' : 'left-0.5 bg-muted'}`} />
       </button>

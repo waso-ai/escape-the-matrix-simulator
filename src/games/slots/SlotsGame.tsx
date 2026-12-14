@@ -214,7 +214,7 @@ export default function SlotsGame() {
                         onMouseLeave={() => setPreviewLine(null)}
                         onFocus={() => setPreviewLine(l)}
                         onBlur={() => setPreviewLine(null)}
-                        className="flex h-5 w-5 items-center justify-center rounded-full font-mono text-[10px] font-extrabold text-ink transition-transform hover:scale-125"
+                        className="flex h-5 min-h-0 w-5 items-center justify-center rounded-full font-mono text-[10px] font-extrabold text-ink transition-transform hover:scale-125"
                         style={{ background: LINE_COLORS[l], opacity: wins.length && !wins.some((w) => w.line === l) ? 0.35 : 1 }}
                         aria-label={`Gewinnlinie ${l + 1} (${LINE_NAMES[l]}) anzeigen`}
                       >

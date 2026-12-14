@@ -5,6 +5,7 @@ import { LevelSummaryOverlay } from './components/LevelSummaryOverlay';
 import { Navbar } from './components/Navbar';
 import { QuestToasts, type Toast } from './components/QuestToasts';
 import { SettingsModal } from './components/SettingsModal';
+import { Tutorial } from './components/Tutorial';
 import { UnlockOverlay } from './components/UnlockOverlay';
 import { GAMES, getGame } from './data/games';
 import { CasinoContext, useRemote, useSolo } from './hooks/useCasino';
@@ -287,11 +288,13 @@ export default function App() {
           }}
         />
 
+        <Tutorial place={soloInCasino && view.run.status === 'running' ? (screen === 'game' ? 'game' : 'floor') : null} />
+
         <QuestToasts
           toasts={inCoop ? coopToasts : solo.toasts}
           onDismiss={(id) => (inCoop ? setCoopToasts((t) => t.filter((x) => x.id !== id)) : solo.dismissToast(Number(id)))}
         />
-        <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} onReset={() => setScreen('menu')} canReset={!inCoop && view.run.status !== 'running'} />
+        <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} onReset={() => setScreen('menu')} canReset={!inCoop && view.run.status !== 'running'} coop={inCoop} />
       </div>
     </CasinoContext.Provider>
   );

@@ -13,7 +13,7 @@ import { formatCoins } from '../systems/EconomySystem';
 export function ShopHero({ levelIndex, tokens, effects }: { levelIndex: number; tokens: React.ReactNode; effects: ReturnType<typeof computeEffects> }) {
   const level = getLevel(levelIndex);
   return (
-    <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="gold-border relative overflow-hidden rounded-[28px] p-6 sm:p-8">
+    <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="gold-border relative overflow-hidden rounded-[28px] p-5 sm:p-8">
       <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#a67cff] opacity-20 blur-3xl" />
       <div className="relative flex flex-wrap items-center justify-between gap-5">
         <div>
@@ -33,7 +33,7 @@ export function ShopHero({ levelIndex, tokens, effects }: { levelIndex: number; 
             {level.id} · {level.name}
           </div>
         </div>
-        <div className="grid grid-cols-3 gap-4 text-sm">
+        <div className="grid w-full grid-cols-3 gap-4 text-sm sm:w-auto">
           <div>
             <div className="text-[11px] uppercase tracking-wider text-faint">Start</div>
             <div className="font-mono font-bold">{formatCoins(Math.floor(level.startCapital * (1 + effects.startBonusPct / 100)))}</div>

@@ -62,6 +62,8 @@ export interface Profile {
   hardcore: boolean;
   /** Highest level cleared in hardcore mode. */
   hardcoreBest: number;
+  /** The guided tour was finished or skipped. */
+  tutorialDone: boolean;
 }
 
 export interface QuestToast {
@@ -88,6 +90,7 @@ function freshProfile(settings?: Settings): Profile {
     run: null,
     hardcore: false,
     hardcoreBest: 0,
+    tutorialDone: false,
   };
 }
 
@@ -104,6 +107,8 @@ function loadProfile(): Profile {
       ...p,
       stats: { ...base.stats, ...p.stats },
       settings: { ...base.settings, ...p.settings },
+      // Profiles from before the tutorial existed: whoever has played doesn't need it.
+      tutorialDone: p.tutorialDone ?? ((p.stats?.rounds ?? 0) > 0 || p.highestLevelIndex > 0),
       run,
     };
   } catch {
@@ -137,6 +142,10 @@ class SingleStore implements CasinoSession {
   private roundListeners = new Map<string, (view: RoundView) => void>();
   /** Set while the tab was hidden, so the UI can say that the clock stood still. */
   awayNotice = false;
+  /** Current step of the guided tour, null when it's closed. The clock stands still while it is open. */
+  tutorialStep: number | null = null;
+  /** Rounds played when the tour (re)started. */
+  tutorialRounds = 0;
 
   constructor() {
     this.profile = loadProfile();
@@ -237,7 +246,7 @@ class SingleStore implements CasinoSession {
     if (!force && document.visibilityState === 'hidden') return;
     const run = this.profile.run;
     const rt = this.runtime();
-    if (!this.clockActive || !run || !rt || run.status !== 'running') return;
+    if (!this.clockActive || this.tutorialStep !== null || !run || !rt || run.status !== 'running') return;
     // Some phones freeze a page without telling it: a huge gap means nobody was playing.
     const events = rt.setElapsed(run.elapsedMs + (delta > 3000 ? 0 : delta));
     this.profile = { ...this.profile, run: rt.run };
@@ -380,6 +389,7 @@ class SingleStore implements CasinoSession {
     this.profile.stats = { ...s, levelsCleared: s.levelsCleared + (won ? 1 : 0), levelsFailed: s.levelsFailed + (won ? 0 : 1) };
     this.summary = this.buildSummary(run);
     this.levelLog = [];
+    this.tutorialStep = null;
     won ? sfx.levelUp() : sfx.lose();
   }
 
@@ -424,6 +434,7 @@ class SingleStore implements CasinoSession {
     this.summary = null;
     this.levelLog = [];
     this.feed = [];
+    if (!this.profile.tutorialDone) this.openTutorial();
     if (run.luckyBonus > 0) this.pushInfo('bonus', `Lucky Start: +${run.luckyBonus} Coins`, run.luckyBonus);
     this.lastTick = performance.now();
     this.emit();
@@ -481,6 +492,29 @@ class SingleStore implements CasinoSession {
     this.emit();
   }
 
+  private openTutorial() {
+    this.tutorialStep = 0;
+    this.tutorialRounds = this.profile.run?.rounds ?? 0;
+  }
+
+  /** From the settings: right now if a level is running, otherwise with the next level. */
+  restartTutorial() {
+    this.profile = { ...this.profile, tutorialDone: false };
+    if (this.profile.run?.status === 'running') this.openTutorial();
+    this.emit();
+  }
+
+  setTutorialStep(step: number) {
+    this.tutorialStep = step;
+    this.emit(false);
+  }
+
+  endTutorial() {
+    this.tutorialStep = null;
+    this.profile = { ...this.profile, tutorialDone: true };
+    this.emit();
+  }
+
   updateSettings(patch: Partial<Settings>) {
     const settings = { ...this.profile.settings, ...patch };
     setSoundEnabled(settings.sound);
@@ -493,6 +527,7 @@ class SingleStore implements CasinoSession {
     this.rt = null;
     this.summary = null;
     this.toasts = [];
+    this.tutorialStep = null;
     this.feed = [];
     this.levelLog = [];
     this.emit();

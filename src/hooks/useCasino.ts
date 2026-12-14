@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { remoteSession } from '../session/RemoteSession';
 import { singleStore } from '../session/SingleStore';
 import type { CasinoSession } from '../session/types';
+import type { RoomSnapshot } from '../shared/protocol';
 import { openWagerOf } from '../shared/run';
 
 /** The session the casino screens currently play on (solo store or co-op connection). */
@@ -33,6 +34,17 @@ export function useSolo() {
 export function useRemote() {
   useSyncExternalStore(remoteSession.subscribe, remoteSession.getVersion);
   return remoteSession;
+}
+
+/**
+ * The current co-op room for pages inside a room. Keeps the last known state after
+ * leaving, because the page still renders while it fades out.
+ */
+export function useRoom(): RoomSnapshot {
+  const { room } = useRemote();
+  const last = useRef(room);
+  if (room) last.current = room;
+  return last.current!;
 }
 
 /** Animation speed factor (settings live in the solo profile, also used in co-op). */

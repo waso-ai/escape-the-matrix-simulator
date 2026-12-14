@@ -35,7 +35,7 @@ export function BetSelector({ value, onChange, disabled, label = 'Einsatz' }: Pr
   const chips = [1, 5, 10, 25, 100, 500].map((m) => m * min).filter((c) => c <= Math.max(balance, min));
 
   return (
-    <div className="w-full">
+    <div className="w-full" data-tour="bet">
       <div className="mb-2 flex items-center justify-between text-xs uppercase tracking-[0.18em] text-muted max-md:hidden">
         <span>{label}</span>
         <span className="normal-case tracking-normal text-faint">min. {formatCompact(min)}</span>

@@ -7,7 +7,7 @@ import { PlayersPanel } from '../components/PlayersPanel';
 import { QuestPanel } from '../components/QuestPanel';
 import { TokenIcon } from '../components/TokenIcon';
 import { UpgradeShop } from '../components/UpgradeShop';
-import { useRemote } from '../hooks/useCasino';
+import { useRemote, useRoom } from '../hooks/useCasino';
 import { savedPlayerName } from '../session/RemoteSession';
 import { getLevel } from '../shared/levels';
 import { COOP_QUESTS, levelQuestDef, rewardWithBonus } from '../shared/quests';
@@ -103,7 +103,7 @@ function CopyCode({ code }: { code: string }) {
   };
   return (
     <button onClick={() => void copy()} className="group flex items-center gap-3 rounded-2xl border border-gold/40 bg-black/40 px-5 py-3 transition hover:border-gold">
-      <span className="font-mono text-4xl font-bold tracking-[0.35em] text-gold-bright">{code}</span>
+      <span className="font-mono text-3xl font-bold tracking-[0.2em] sm:text-4xl sm:tracking-[0.35em] text-gold-bright">{code}</span>
       <span className="flex items-center gap-1 text-sm text-muted group-hover:text-gold-bright">
         {copied ? <Check size={16} className="text-win" /> : <Copy size={16} />} {copied ? 'Kopiert' : 'Kopieren'}
       </span>
@@ -113,7 +113,7 @@ function CopyCode({ code }: { code: string }) {
 
 function ReadyBar({ label, minPlayers }: { label: string; minPlayers: number }) {
   const remote = useRemote();
-  const room = remote.room!;
+  const room = useRoom();
   const me = room.players.find((p) => p.id === remote.identity?.playerId);
   const enough = room.players.filter((p) => p.connected).length >= minPlayers;
   return (
@@ -133,7 +133,7 @@ function ReadyBar({ label, minPlayers }: { label: string; minPlayers: number }) 
   );
 }
 
-function coopQuestRows(room: NonNullable<ReturnType<typeof useRemote>['room']>) {
+function coopQuestRows(room: ReturnType<typeof useRoom>) {
   const fx = computeEffects(room.upgrades);
   const lq = levelQuestDef(room.levelIndex, getLevel(room.levelIndex).name);
   return [
@@ -145,7 +145,7 @@ function coopQuestRows(room: NonNullable<ReturnType<typeof useRemote>['room']>) 
 /** Waiting room before the first level. */
 export function CoopRoom({ onLeave }: { onLeave: () => void }) {
   const remote = useRemote();
-  const room = remote.room!;
+  const room = useRoom();
   const level = getLevel(room.levelIndex);
   return (
     <div className="mx-auto max-w-6xl px-4 pb-20 pt-6 sm:px-6">
@@ -153,7 +153,7 @@ export function CoopRoom({ onLeave }: { onLeave: () => void }) {
         <LogOut size={17} /> Raum verlassen
       </button>
       <ErrorBar />
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="gold-border rounded-[28px] p-6 sm:p-8">
           <div className="text-xs font-bold uppercase tracking-[0.25em] text-[#5ee1ff]">Einladungscode</div>
           <div className="mt-3">
@@ -188,7 +188,7 @@ export function CoopRoom({ onLeave }: { onLeave: () => void }) {
 /** Shared shop between levels: purchases need both players' approval, cost is split. */
 export function CoopShop({ onLeave }: { onLeave: () => void }) {
   const remote = useRemote();
-  const room = remote.room!;
+  const room = useRoom();
   const meId = remote.identity?.playerId;
   const fx = computeEffects(room.upgrades, room.stock);
   const prop = room.proposal;
@@ -205,7 +205,7 @@ export function CoopShop({ onLeave }: { onLeave: () => void }) {
         levelIndex={room.levelIndex}
         effects={fx}
         tokens={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {room.players.map((p) => (
               <div key={p.id} className="rounded-2xl border border-[#a67cff]/40 bg-[#a67cff]/10 px-4 py-2.5">
                 <div className="text-[11px] uppercase tracking-[0.16em] text-[#c7b0ff]">
@@ -220,7 +220,7 @@ export function CoopShop({ onLeave }: { onLeave: () => void }) {
           </div>
         }
       />
-      <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="mt-6 grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <UpgradeShop
           owned={room.upgrades}
           stock={room.stock}

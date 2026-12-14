@@ -31,7 +31,7 @@ export function Modal({ open, onClose, title, children, width = 'max-w-md' }: Mo
           <motion.div
             role="dialog"
             aria-modal="true"
-            className={`gold-border relative w-full ${width} rounded-3xl p-6 shadow-2xl sm:p-8`}
+            className={`gold-border relative w-full ${width} max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl p-6 shadow-2xl max-sm:p-4 sm:p-8`}
             initial={{ opacity: 0, y: 24, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.97 }}
@@ -41,7 +41,7 @@ export function Modal({ open, onClose, title, children, width = 'max-w-md' }: Mo
               <button
                 onClick={onClose}
                 aria-label="Schließen"
-                className="absolute right-4 top-4 rounded-lg p-1.5 text-muted transition hover:bg-white/5 hover:text-text"
+                className="absolute right-2 top-2 z-10 flex h-11 w-11 items-center justify-center rounded-lg text-muted transition hover:bg-white/5 hover:text-text"
               >
                 <X size={18} />
               </button>

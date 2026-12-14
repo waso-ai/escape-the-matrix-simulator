@@ -1,5 +1,6 @@
 import { motion } from 'framer-motion';
-import { Check, Clock, Lock, Play, ShoppingBag, Swords, User, Users } from 'lucide-react';
+import { BarChart3, Check, Clock, Dices, Lock, Mountain, Play, ScrollText, ShoppingBag, Users, type LucideIcon } from 'lucide-react';
+import { useState } from 'react';
 import { Button } from '../components/Button';
 import { GameCard } from '../components/GameCard';
 import { HardcoreToggle } from '../components/HardcoreToggle';
@@ -13,19 +14,31 @@ import { getLevel, LEVEL_TIME_MS, STORY_LEVELS } from '../shared/levels';
 import { activeSoloQuests, levelQuestDef, rewardWithBonus, SOLO_QUESTS } from '../shared/quests';
 import { computeEffects } from '../shared/upgrades';
 import { formatCoins, formatCompact } from '../systems/EconomySystem';
-
-function greeting() {
-  const h = new Date().getHours();
-  if (h < 5) return 'Späte Runde';
-  if (h < 12) return 'Guten Morgen';
-  if (h < 18) return 'Willkommen zurück';
-  return 'Guten Abend';
-}
+import { sfx } from '../systems/SoundSystem';
 
 interface Props {
   onStartSolo: () => void;
   onShop: () => void;
   onCoop: () => void;
+}
+
+type Tab = 'quests' | 'ladder' | 'games' | 'stats';
+const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
+  { id: 'quests', label: 'Quests', icon: ScrollText },
+  { id: 'ladder', label: 'Aufstieg', icon: Mountain },
+  { id: 'games', label: 'Spiele', icon: Dices },
+  { id: 'stats', label: 'Statistik', icon: BarChart3 },
+];
+const TAB_KEY = 'escape-matrix:menu-tab';
+
+function readTab(): Tab {
+  try {
+    const t = sessionStorage.getItem(TAB_KEY);
+    if (TABS.some((x) => x.id === t)) return t as Tab;
+  } catch {
+    /* ignore */
+  }
+  return 'quests';
 }
 
 export function MainMenu({ onStartSolo, onShop, onCoop }: Props) {
@@ -36,55 +49,61 @@ export function MainMenu({ onStartSolo, onShop, onCoop }: Props) {
   const paused = profile.run?.status === 'running';
   const timeLimit = paused ? profile.run!.timeLimitMs - profile.run!.elapsedMs : LEVEL_TIME_MS + fx.bonusTimeMs;
   const start = paused ? profile.run!.balance : Math.floor(level.startCapital * (1 + fx.startBonusPct / 100));
-  const { stats } = profile;
-
-  const questRows = [
-    { def: levelQuestDef(profile.levelIndex, level.name), state: undefined, reward: rewardWithBonus(levelQuestDef(profile.levelIndex, level.name).reward + fx.levelBonusTokens, fx.questTokenPct) },
-    ...activeSoloQuests(profile.quests, profile.highestLevelIndex).map((def) => ({ def, state: profile.quests[def.id], reward: rewardWithBonus(def.reward, fx.questTokenPct) })),
-  ];
-  const doneCount = SOLO_QUESTS.filter((d) => profile.quests[d.id]?.done).length;
-  const ladder = Array.from({ length: Math.max(STORY_LEVELS, profile.highestLevelIndex + 2) }, (_, i) => getLevel(i));
+  const [tab, setTabState] = useState<Tab>(readTab);
+  const setTab = (t: Tab) => {
+    sfx.click();
+    setTabState(t);
+    try {
+      sessionStorage.setItem(TAB_KEY, t);
+    } catch {
+      /* ignore */
+    }
+  };
 
   return (
-    <div className="mx-auto max-w-7xl px-4 pb-20 pt-8 sm:px-6 sm:pt-10">
-      <p className="text-sm uppercase tracking-[0.25em] text-muted">{greeting()}</p>
-      <h1 className="mt-1 font-display text-4xl font-black text-gold-gradient sm:text-5xl">Wähle deinen Run</h1>
-
-      {/* Mode selection */}
-      <section className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="gold-border relative overflow-hidden rounded-[28px] p-6 sm:p-8">
+    <div className="mx-auto max-w-6xl px-4 pb-20 pt-4 sm:px-6 sm:pt-10">
+      <section className="grid gap-4 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] lg:gap-5">
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="gold-border relative overflow-hidden rounded-[28px] p-5 sm:p-8">
           <div className="pointer-events-none absolute -right-20 -top-24 h-72 w-72 rounded-full opacity-30 blur-3xl" style={{ background: 'var(--level-accent)' }} />
-          <div className="relative flex items-center gap-2 text-xs font-bold uppercase tracking-[0.25em] text-gold">
-            <User size={14} /> Singleplayer
-          </div>
-          <div className="relative mt-4 flex flex-wrap items-center gap-5">
-            <LevelBadge level={level} size={80} />
-            <div>
-              <h2 className="font-display text-4xl font-black tracking-wide" style={{ color: 'var(--level-accent)' }}>
+          <div className="relative flex items-center gap-4 sm:gap-5">
+            <LevelBadge level={level} size={64} />
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-3xl font-black tracking-wide sm:text-4xl" style={{ color: 'var(--level-accent)' }}>
                 {level.name}
-              </h2>
-              <p className="mt-1 text-sm text-muted">
-                Level {level.id} · {level.theme.tier} · {level.difficulty} · Mindesteinsatz <span className="font-mono text-text">{formatCoins(level.minBet)}</span>
+              </h1>
+              <p className="mt-0.5 text-sm text-muted">
+                Level {level.id} · {level.difficulty} · ab <span className="font-mono text-text">{formatCoins(level.minBet)}</span> Einsatz
               </p>
             </div>
           </div>
           <p className="relative mt-4 max-w-xl text-[15px] text-text/85">{level.challenge}</p>
-          <div className="relative mt-5 grid grid-cols-3 gap-2.5">
+          <dl className="relative mt-4 grid grid-cols-3 gap-2 sm:gap-2.5">
             {[
               { label: paused ? 'Kontostand' : 'Startkapital', value: formatCoins(start) },
               { label: 'Ziel', value: formatCoins(level.target) },
               { label: paused ? 'Restzeit' : 'Zeitlimit', value: formatClock(timeLimit), icon: true },
             ].map((s) => (
-              <div key={s.label} className="rounded-2xl border border-line bg-black/30 px-4 py-3">
-                <div className="text-[11px] uppercase tracking-[0.16em] text-faint">{s.label}</div>
-                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xl font-bold text-text">
-                  {s.icon && <Clock size={16} className="text-gold" />}
+              <div key={s.label} className="rounded-2xl border border-line bg-black/30 px-3 py-2.5 sm:px-4 sm:py-3">
+                <dt className="text-xs text-muted">{s.label}</dt>
+                <dd className="mt-0.5 flex items-center gap-1.5 font-mono text-base font-bold text-text sm:text-xl">
+                  {s.icon && <Clock size={15} className="text-gold max-sm:hidden" />}
                   {s.value}
-                </div>
+                </dd>
               </div>
             ))}
+          </dl>
+          <div className="relative mt-5 flex gap-3">
+            <Button variant="gold" size="lg" className="flex-1 sm:flex-none" onClick={onStartSolo}>
+              <Play size={18} /> {paused ? 'Level fortsetzen' : 'Level starten'}
+            </Button>
+            <Button size="lg" onClick={onShop} disabled={paused} aria-label="Upgrade-Shop" title={paused ? 'Der Shop öffnet zwischen den Levels' : undefined}>
+              <ShoppingBag size={18} /> <span className="max-sm:hidden">Upgrade-Shop</span>
+            </Button>
           </div>
-          <div className="relative mt-5">
+          <p className="relative mt-3 text-xs text-muted">
+            {paused ? 'Pausiert – die Zeit läuft weiter, sobald du das Casino betrittst.' : 'Die Uhr startet mit dem Level und pausiert im Menü und im Shop.'}
+          </p>
+          <div className="relative mt-4">
             <HardcoreToggle
               on={profile.hardcore}
               onChange={(v) => solo.setHardcore(v)}
@@ -93,113 +112,162 @@ export function MainMenu({ onStartSolo, onShop, onCoop }: Props) {
               best={profile.hardcoreBest}
             />
           </div>
-          <div className="relative mt-5 flex flex-wrap gap-3">
-            <Button variant="gold" size="lg" onClick={onStartSolo}>
-              <Play size={18} /> {paused ? 'Level fortsetzen' : 'Level starten'}
-            </Button>
-            <Button size="lg" onClick={onShop} disabled={paused}>
-              <ShoppingBag size={18} /> Upgrade-Shop
-            </Button>
-          </div>
-          <p className="relative mt-3 text-xs text-faint">
-            {paused ? 'Pausiert – die Zeit läuft weiter, sobald du das Casino betrittst.' : 'Die Uhr startet mit dem Level und pausiert im Menü und im Shop.'}
-          </p>
         </motion.div>
 
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.06 }}
-          className="relative flex flex-col overflow-hidden rounded-[28px] border border-[#5ee1ff]/25 bg-[linear-gradient(160deg,rgb(94_225_255/0.08),rgb(10_9_15/0.6))] p-6 sm:p-8"
+          className="relative flex flex-col overflow-hidden rounded-[28px] border border-[#5ee1ff]/25 bg-[linear-gradient(160deg,rgb(94_225_255/0.08),rgb(10_9_15/0.6))] p-5 sm:p-8"
         >
-          <div className="pointer-events-none absolute -bottom-20 -right-16 h-64 w-64 rounded-full bg-[#5ee1ff] opacity-15 blur-3xl" />
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.25em] text-[#5ee1ff]">
-            <Users size={14} /> Multiplayer · Koop
-          </div>
-          <h2 className="mt-4 font-display text-3xl font-black text-text">Gemeinsam ans Ziel</h2>
-          <ul className="mt-4 space-y-2 text-sm text-muted">
-            {['Zwei Spieler, ein gemeinsamer Kontostand', 'Spielt gleichzeitig verschiedene Games', 'Gemeinsame Quests & Upgrade-Shop', 'Raum erstellen und Code an einen Freund senden'].map((t) => (
-              <li key={t} className="flex items-center gap-2">
-                <Swords size={14} className="text-[#5ee1ff]" /> {t}
-              </li>
-            ))}
-          </ul>
-          <div className="mt-auto pt-6">
-            <Button size="lg" className="w-full !border-[#5ee1ff]/50 !text-[#c9f6ff]" onClick={onCoop}>
-              <Users size={18} /> Koop-Lobby öffnen
-            </Button>
-          </div>
+          <CoopCard onCoop={onCoop} />
         </motion.div>
       </section>
 
-      {/* Quests + ladder */}
-      <section className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <QuestPanel
-          title={`Quests · ${doneCount}/${SOLO_QUESTS.length} erledigt`}
-          rows={questRows}
-          footer={
-            <div className="mt-4 flex items-center justify-between rounded-2xl border border-[#a67cff]/30 bg-[#a67cff]/[0.06] px-4 py-3 text-sm">
-              <span className="text-muted">Tokens gibt es nur für Quests – gib sie im Upgrade-Shop aus.</span>
-              <span className="flex items-center gap-1.5 font-mono text-lg font-bold text-[#e9dcff]">
-                {profile.tokens} <TokenIcon size={18} />
-              </span>
-            </div>
-          }
-        />
-        <div className="flex flex-col gap-5">
-          <div className="panel rounded-[28px] p-5">
-            <h2 className="mb-4 text-xs uppercase tracking-[0.2em] text-muted">Aufstieg</h2>
-            <ol className="flex flex-col-reverse gap-1.5">
-              {ladder.map((l) => {
-                const done = l.index < profile.levelIndex;
-                const current = l.index === profile.levelIndex;
-                return (
-                  <li key={l.index} className={`flex items-center gap-3 rounded-xl px-3 py-1.5 ${current ? 'neon-glow bg-white/[0.04]' : ''}`}>
-                    <div className={l.index > profile.highestLevelIndex ? 'opacity-35 grayscale' : ''}>
-                      <LevelBadge level={l} size={30} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className={`text-sm font-bold ${l.index <= profile.highestLevelIndex ? 'text-text' : 'text-faint'}`}>{l.name}</div>
-                      <div className="font-mono text-[11px] text-faint">
-                        {formatCompact(l.startCapital)} → {formatCompact(l.target)}
-                      </div>
-                    </div>
-                    {done ? <Check size={16} className="text-win" /> : current ? <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--level-accent)' }}>Aktiv</span> : <Lock size={14} className="text-faint" />}
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-          <div className="panel grid grid-cols-2 gap-3 rounded-[28px] p-5">
-            {[
-              { label: 'Level geschafft', value: stats.levelsCleared },
-              { label: 'Gescheitert', value: stats.levelsFailed },
-              { label: 'Runden', value: formatCompact(stats.rounds) },
-              { label: 'Größter Gewinn', value: formatCompact(stats.biggestWin) },
-            ].map((s) => (
-              <div key={s.label}>
-                <div className="text-[11px] uppercase tracking-[0.16em] text-faint">{s.label}</div>
-                <div className="font-mono text-lg font-bold">{s.value}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Games overview */}
-      <section className="mt-12">
-        <h2 className="font-display text-3xl font-bold text-gold-gradient">Spieltische</h2>
-        <p className="mb-5 mt-1 text-sm text-muted">Neue Spiele schaltest du durch Level-Aufstiege frei. Spielen kannst du sie während eines Levels.</p>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {GAMES.map((g, i) => (
-            <GameCard key={g.id} game={g} index={i} compact locked={g.unlockLevel > profile.highestLevelIndex} />
+      <div className="mt-6 sm:mt-8">
+        <div role="tablist" aria-label="Übersicht" className="grid grid-cols-4 gap-1 rounded-2xl border border-line bg-black/30 p-1 sm:inline-grid">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              id={`tab-${t.id}`}
+              aria-selected={tab === t.id}
+              aria-controls="menu-panel"
+              onClick={() => setTab(t.id)}
+              className={`flex h-11 items-center justify-center gap-2 rounded-xl px-1 text-[13px] font-semibold transition sm:px-5 sm:text-sm ${
+                tab === t.id ? 'bg-gold/15 text-gold-bright' : 'text-muted hover:text-text'
+              }`}
+            >
+              <t.icon size={16} className="max-sm:hidden" /> {t.label}
+            </button>
           ))}
         </div>
-      </section>
+        <div id="menu-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="mt-4">
+          {tab === 'quests' && <QuestsTab />}
+          {tab === 'ladder' && <LadderTab />}
+          {tab === 'games' && <GamesTab />}
+          {tab === 'stats' && <StatsTab />}
+        </div>
+      </div>
 
-      <footer className="mt-16 text-center text-xs text-faint">
+      <footer className="mt-16 text-center text-xs text-muted">
         Escape the Matrix Simulator · Reines Unterhaltungsspiel mit virtueller Währung — kein Echtgeld, keine Käufe, keine Auszahlungen.
       </footer>
     </div>
+  );
+}
+
+function CoopCard({ onCoop }: { onCoop: () => void }) {
+  return (
+    <>
+      <div className="pointer-events-none absolute -bottom-20 -right-16 h-64 w-64 rounded-full bg-[#5ee1ff] opacity-15 blur-3xl" />
+      <h2 className="font-display text-2xl font-black text-text sm:text-3xl">Gemeinsam ans Ziel</h2>
+      <p className="mt-2 text-sm text-muted max-sm:hidden">
+        Ein gemeinsamer Kontostand, ein gemeinsames Ziel: Jeder spielt an seinem Tisch, Quests und Upgrades teilt ihr euch. Raum erstellen, Code verschicken, loslegen.
+      </p>
+      <div className="mt-auto pt-4 sm:pt-6">
+        <Button size="lg" className="w-full !border-[#5ee1ff]/50 !text-[#c9f6ff]" onClick={onCoop}>
+          <Users size={18} /> Koop spielen
+        </Button>
+      </div>
+    </>
+  );
+}
+
+function QuestsTab() {
+  const profile = useSolo().getProfile();
+  const level = getLevel(profile.levelIndex);
+  const fx = computeEffects(profile.upgrades, profile.stock);
+  const lq = levelQuestDef(profile.levelIndex, level.name);
+  const rows = [
+    { def: lq, state: undefined, reward: rewardWithBonus(lq.reward + fx.levelBonusTokens, fx.questTokenPct) },
+    ...activeSoloQuests(profile.quests, profile.highestLevelIndex).map((def) => ({ def, state: profile.quests[def.id], reward: rewardWithBonus(def.reward, fx.questTokenPct) })),
+  ];
+  const done = SOLO_QUESTS.filter((d) => profile.quests[d.id]?.done).length;
+  return (
+    <QuestPanel
+      title={`${done} von ${SOLO_QUESTS.length} Quests erledigt`}
+      rows={rows}
+      footer={
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-[#a67cff]/30 bg-[#a67cff]/[0.06] px-4 py-3 text-sm">
+          <span className="text-muted">Tokens gibt es nur für Quests – gib sie im Upgrade-Shop aus.</span>
+          <span className="flex items-center gap-1.5 font-mono text-lg font-bold text-[#e9dcff]">
+            {profile.tokens} <TokenIcon size={18} />
+          </span>
+        </div>
+      }
+    />
+  );
+}
+
+function LadderTab() {
+  const profile = useSolo().getProfile();
+  const ladder = Array.from({ length: Math.max(STORY_LEVELS, profile.highestLevelIndex + 2) }, (_, i) => getLevel(i));
+  return (
+    <ol className="panel flex flex-col gap-1.5 rounded-[28px] p-4 sm:p-5">
+      {ladder.map((l) => {
+        const done = l.index < profile.levelIndex;
+        const current = l.index === profile.levelIndex;
+        return (
+          <li key={l.index} className={`flex items-center gap-3 rounded-xl px-3 py-2 ${current ? 'neon-glow bg-white/[0.04]' : ''}`}>
+            <div className={l.index > profile.highestLevelIndex ? 'opacity-35 grayscale' : ''}>
+              <LevelBadge level={l} size={34} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className={`font-bold ${l.index <= profile.highestLevelIndex ? 'text-text' : 'text-muted'}`}>{l.name}</div>
+              <div className="font-mono text-xs text-muted">
+                {formatCompact(l.startCapital)} → {formatCompact(l.target)}
+              </div>
+            </div>
+            {done ? (
+              <Check size={16} className="text-win" aria-label="Geschafft" />
+            ) : current ? (
+              <span className="text-xs font-bold" style={{ color: 'var(--level-accent)' }}>
+                Aktiv
+              </span>
+            ) : (
+              <Lock size={14} className="text-muted" aria-label="Gesperrt" />
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function GamesTab() {
+  const profile = useSolo().getProfile();
+  return (
+    <>
+      <p className="mb-4 text-sm text-muted">Neue Spiele schaltest du durch Level-Aufstiege frei. Spielen kannst du sie während eines Levels.</p>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {GAMES.map((g, i) => (
+          <GameCard key={g.id} game={g} index={i} compact locked={g.unlockLevel > profile.highestLevelIndex} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function StatsTab() {
+  const { stats, tokensEarned, hardcoreBest } = useSolo().getProfile();
+  return (
+    <dl className="panel grid grid-cols-2 gap-x-4 gap-y-5 rounded-[28px] p-5 sm:grid-cols-4 sm:p-7">
+      {[
+        { label: 'Level geschafft', value: stats.levelsCleared },
+        { label: 'Gescheitert', value: stats.levelsFailed },
+        { label: 'Runden gespielt', value: formatCompact(stats.rounds) },
+        { label: 'Größter Gewinn', value: formatCompact(stats.biggestWin) },
+        { label: 'Insgesamt gesetzt', value: formatCompact(stats.wagered) },
+        { label: 'Ausgezahlt', value: formatCompact(stats.returned) },
+        { label: 'Tokens verdient', value: formatCompact(tokensEarned) },
+        { label: 'Hardcore-Rekord', value: hardcoreBest > 0 ? `Level ${hardcoreBest}` : '–' },
+      ].map((s) => (
+        <div key={s.label}>
+          <dt className="text-sm text-muted">{s.label}</dt>
+          <dd className="font-mono text-xl font-bold">{s.value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
