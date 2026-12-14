@@ -1,5 +1,6 @@
 import type { GameId } from '../shared/games';
-import { projectElapsed } from '../shared/glitch';
+import { isActive, projectElapsed } from '../shared/glitch';
+import { singleStore } from './SingleStore';
 import { getLevel } from '../shared/levels';
 import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
 import { PROTOCOL_VERSION, WS_PATH, type ClientMsg, type RoomSnapshot, type ServerMsg } from '../shared/protocol';
@@ -55,6 +56,19 @@ function saveName(name: string) {
   }
 }
 
+/** True the first time a key is used in this tab, so a page reload doesn't count a result twice. */
+function once(key: string): boolean {
+  const k = 'escape-matrix:counted';
+  try {
+    const seen = JSON.parse(sessionStorage.getItem(k) ?? '[]') as string[];
+    if (seen.includes(key)) return false;
+    sessionStorage.setItem(k, JSON.stringify([...seen.slice(-20), key]));
+  } catch {
+    /* storage unavailable */
+  }
+  return true;
+}
+
 /**
  * Co-op client. The server owns balance, timer, quests and shop; this class only
  * mirrors the room snapshot and forwards actions. Reconnects automatically.
@@ -80,6 +94,13 @@ class RemoteSession implements CasinoSession {
 
   constructor() {
     if (this.identity) this.connect();
+    let look = singleStore.getProfile().look;
+    singleStore.subscribe(() => {
+      const now = singleStore.getProfile().look;
+      if (now === look) return;
+      look = now;
+      if (this.room) this.send({ t: 'look', look });
+    });
     document.addEventListener('visibilitychange', () => {
       // Phones cut the connection in the background: reconnect at once instead of waiting for the next retry.
       if (document.visibilityState === 'visible' && this.wantOpen && !this.ws) this.connect();
@@ -224,6 +245,7 @@ class RemoteSession implements CasinoSession {
         this.receivedAt = Date.now();
         this.clockOffset = msg.room.serverNow - this.receivedAt;
         this.emit();
+        this.trackLevel(msg.room);
         break;
       case 'pos':
         this.positions.set(msg.id, { x: msg.x, y: msg.y });
@@ -236,10 +258,12 @@ class RemoteSession implements CasinoSession {
       case 'board':
         this.board = msg.board;
         this.emit();
+        if (this.room?.daily?.ranked && this.room.phase === 'summary' && msg.board.own && once(`daily:${msg.board.def.date}:${msg.board.own.entry.name}`)) singleStore.track({ type: 'daily', rank: msg.board.own.rank });
         break;
       case 'ack': {
         const resolve = this.pending.get(msg.req);
         this.pending.delete(msg.req);
+        if (msg.ok && msg.round) this.keepView(msg.round);
         resolve?.(msg.ok ? (msg.round ?? null) : null);
         if (!msg.ok && msg.reason) {
           this.error = msg.reason;
@@ -248,6 +272,7 @@ class RemoteSession implements CasinoSession {
         break;
       }
       case 'round': {
+        this.keepView(msg.round);
         const cb = this.roundListeners.get(msg.round.tx);
         if (cb) cb(msg.round);
         else this.endedRounds.set(msg.round.tx, msg.round);
@@ -289,14 +314,14 @@ class RemoteSession implements CasinoSession {
     saveName(name);
     this.forget();
     this.error = null;
-    this.send({ t: 'create', name, v: PROTOCOL_VERSION });
+    this.send({ t: 'create', name, v: PROTOCOL_VERSION, look: singleStore.getProfile().look });
   }
 
   join(code: string, name: string) {
     saveName(name);
     this.forget();
     this.error = null;
-    this.send({ t: 'join', code: code.trim().toUpperCase(), name, v: PROTOCOL_VERSION });
+    this.send({ t: 'join', code: code.trim().toUpperCase(), name, v: PROTOCOL_VERSION, look: singleStore.getProfile().look });
   }
 
   leave() {
@@ -316,6 +341,29 @@ class RemoteSession implements CasinoSession {
     this.pending.clear();
     ws?.close();
     this.emit();
+  }
+
+  // ---------- achievements: they live in the solo profile ----------
+  private views = new Map<string, RoundView>();
+  private keepView(view: RoundView) {
+    if (!view.done) return;
+    this.views.set(view.tx, view);
+    if (this.views.size > 30) this.views.delete(this.views.keys().next().value!);
+  }
+
+  private trackLevel(room: RoomSnapshot) {
+    const s = room.summary;
+    if (room.phase !== 'summary' || !s || !room.run || !once(`level:${room.code}:${s.id}`)) return;
+    singleStore.track({
+      type: 'level',
+      mode: room.daily ? 'daily' : 'coop',
+      won: s.won,
+      levelIndex: s.levelIndex,
+      red: room.hardcore,
+      minBalance: room.run.minBalance,
+      timeUsedMs: s.timeUsedMs,
+      players: room.players.filter((p) => p.connected).length,
+    });
   }
 
   // ---------- daily challenge ----------
@@ -401,6 +449,8 @@ class RemoteSession implements CasinoSession {
 
   play(input: RoundInput, wager: number): Promise<RoundView | null> {
     const tx = newTxId('m');
+    const run = this.liveRun();
+    if (run) singleStore.noteBet(tx, wager >= run.balance, isActive(run.glitch, run.playMs));
     return this.request({ t: 'play', req: tx, tx, wager, input });
   }
 
@@ -421,6 +471,9 @@ class RemoteSession implements CasinoSession {
 
   finish(tx: string) {
     this.send({ t: 'finish', tx });
+    const view = this.views.get(tx);
+    if (view) singleStore.trackRound(tx, view);
+    this.views.delete(tx);
   }
   setCurrentGame(game: GameId | null) {
     if (this.room) this.send({ t: 'game', game });

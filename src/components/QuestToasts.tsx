@@ -7,6 +7,7 @@ export interface Toast {
   id: number | string;
   title: string;
   reward: number;
+  kind?: 'achievement';
 }
 
 function ToastCard({ toast, onDone }: { toast: Toast; onDone: () => void }) {
@@ -29,10 +30,10 @@ function ToastCard({ toast, onDone }: { toast: Toast; onDone: () => void }) {
         <Trophy size={22} className="text-[#d9c7ff]" />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="text-[11px] uppercase tracking-[0.18em] text-[#b38cff]">Quest erfüllt</div>
+        <div className="text-[11px] uppercase tracking-[0.18em] text-[#b38cff]">{toast.kind === 'achievement' ? 'Erfolg freigeschaltet' : 'Quest erfüllt'}</div>
         <div className="truncate font-semibold text-text">{toast.title}</div>
       </div>
-      <div className="relative flex items-center gap-1 font-mono text-lg font-bold text-[#e9dcff]">
+      <div className={`relative flex items-center gap-1 font-mono text-lg font-bold text-[#e9dcff] ${toast.reward > 0 ? '' : 'hidden'}`}>
         +{toast.reward}
         <TokenIcon size={20} />
         {[0, 1, 2, 3].map((i) => (

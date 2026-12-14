@@ -1,7 +1,8 @@
 import { motion } from 'framer-motion';
-import { BarChart3, CalendarDays, Check, Clock, Dices, Lock, Mountain, Play, ScrollText, ShoppingBag, Users, type LucideIcon } from 'lucide-react';
+import { BarChart3, CalendarDays, Check, ChevronRight, Clock, Dices, Lock, Mountain, Play, ScrollText, ShoppingBag, Users, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../components/Button';
+import { Figure } from '../components/CosmeticsPanel';
 import { GameCard } from '../components/GameCard';
 import { LevelBadge } from '../components/LevelBadge';
 import { PillChoice } from '../components/PillChoice';
@@ -10,6 +11,8 @@ import { formatClock } from '../components/TimerDisplay';
 import { TokenIcon } from '../components/TokenIcon';
 import { GAMES } from '../data/games';
 import { useSolo } from '../hooks/useCasino';
+import { ACHIEVEMENTS } from '../shared/achievements';
+import { getSkin, titleText } from '../shared/cosmetics';
 import { getLevel, LEVEL_TIME_MS, STORY_LEVELS } from '../shared/levels';
 import { activeSoloQuests, levelQuestDef, rewardWithBonus, SOLO_QUESTS, tokenPct } from '../shared/quests';
 import { computeEffects } from '../shared/upgrades';
@@ -21,6 +24,7 @@ interface Props {
   onShop: () => void;
   onCoop: () => void;
   onDaily: () => void;
+  onCollection: () => void;
 }
 
 type Tab = 'quests' | 'ladder' | 'games' | 'stats';
@@ -42,7 +46,7 @@ function readTab(): Tab {
   return 'quests';
 }
 
-export function MainMenu({ onStartSolo, onShop, onCoop, onDaily }: Props) {
+export function MainMenu({ onStartSolo, onShop, onCoop, onDaily, onCollection }: Props) {
   const solo = useSolo();
   const profile = solo.getProfile();
   const level = getLevel(profile.levelIndex);
@@ -116,10 +120,10 @@ export function MainMenu({ onStartSolo, onShop, onCoop, onDaily }: Props) {
         </motion.div>
 
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.06 }} className="flex flex-col gap-4 lg:gap-5">
-          <div className="relative flex flex-1 flex-col overflow-hidden rounded-[28px] border border-[#5ee1ff]/25 bg-[linear-gradient(160deg,rgb(94_225_255/0.08),rgb(10_9_15/0.6))] p-5 sm:p-7">
+          <div className="relative flex shrink-0 grow flex-col overflow-hidden rounded-[28px] border border-[#5ee1ff]/25 bg-[linear-gradient(160deg,rgb(94_225_255/0.08),rgb(10_9_15/0.6))] p-5 sm:p-7">
             <CoopCard onCoop={onCoop} />
           </div>
-          <div className="relative flex flex-1 flex-col overflow-hidden rounded-[28px] border border-[#3dff8b]/25 bg-[linear-gradient(160deg,rgb(61_255_139/0.07),rgb(10_9_15/0.6))] p-5 sm:p-7">
+          <div className="relative flex shrink-0 grow flex-col overflow-hidden rounded-[28px] border border-[#3dff8b]/25 bg-[linear-gradient(160deg,rgb(61_255_139/0.07),rgb(10_9_15/0.6))] p-5 sm:p-7">
             <h2 className="font-display text-2xl font-black text-text">Tages-Challenge</h2>
             <p className="mt-2 text-sm text-muted">Ein Level, ein Versuch, für alle derselbe Zufall. Wie weit kommst du in der Rangliste?</p>
             <div className="mt-auto pt-4">
@@ -130,6 +134,18 @@ export function MainMenu({ onStartSolo, onShop, onCoop, onDaily }: Props) {
           </div>
         </motion.div>
       </section>
+
+      <button onClick={onCollection} className="panel mt-4 flex w-full items-center gap-4 rounded-[24px] px-5 py-3 text-left transition hover:border-gold/40 lg:mt-5">
+        <Figure skin={getSkin(profile.look.skin)} size={52} />
+        <span className="min-w-0 flex-1">
+          <span className="block font-display text-lg font-bold">Erfolge und Aussehen</span>
+          <span className="block text-sm text-muted">
+            {ACHIEVEMENTS.filter((a) => profile.achievements[a.id]?.done).length} von {ACHIEVEMENTS.length} Erfolgen
+            {titleText(profile.look.title) && ` · ${titleText(profile.look.title)}`}
+          </span>
+        </span>
+        <ChevronRight size={20} className="shrink-0 text-muted" />
+      </button>
 
       <div className="mt-6 sm:mt-8">
         <div role="tablist" aria-label="Übersicht" className="grid grid-cols-4 gap-1 rounded-2xl border border-line bg-black/30 p-1 sm:inline-grid">

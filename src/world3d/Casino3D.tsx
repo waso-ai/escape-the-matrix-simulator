@@ -3,7 +3,7 @@ import { Lock, Maximize2, Minimize2, MousePointer2 } from 'lucide-react';
 import { BalanceDisplay } from '../components/BalanceDisplay';
 import { GlitchStrip } from '../components/GlitchStrip';
 import { TimerDisplay } from '../components/TimerDisplay';
-import { useCasino } from '../hooks/useCasino';
+import { useCasino, useSolo } from '../hooks/useCasino';
 import { formatCoins } from '../systems/EconomySystem';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import * as THREE from 'three';
@@ -15,7 +15,8 @@ import { isTouchDevice, useIsPhone } from '../hooks/useMedia';
 import { SPAWN, TABLES, WORLD_H, WORLD_W, frontSpot, isFree, moveWithCollision, nearbyTable } from '../world/layout';
 import type { OtherAvatar } from '../world/CasinoWorld';
 import { EMOTES, type EmoteId } from '../shared/team';
-import { bubbleTexture } from './textures';
+import { titleText } from '../shared/cosmetics';
+import { bubbleTexture, setTableDesign } from './textures';
 import { S, makeHands, makePartner, to3 } from './models';
 import { buildCasinoScene } from './scene';
 
@@ -79,6 +80,7 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
   const [touch] = useState(isTouchDevice);
   const phone = useIsPhone();
   const { view, run } = useCasino();
+  const look = useSolo().getProfile().look;
 
   // Fullscreen applies to the whole app (not just this view), so it stays on when you sit
   // down at a table and when you come back. While it's on, the 3D view fills the screen.
@@ -136,11 +138,12 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
     renderer.toneMappingExposure = 1.15;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
 
+    setTableDesign(look.table);
     const world = buildCasinoScene(levelIndex);
     world.setUnlocks(live.current.highestLevelIndex, live.current.newGames);
     const camera = new THREE.PerspectiveCamera(72, 16 / 9, 0.03, 80);
     camera.rotation.order = 'YXZ';
-    const hands = makeHands();
+    const hands = makeHands(look.skin);
     camera.add(hands.group);
     world.scene.add(camera);
 
@@ -156,7 +159,7 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
     let entering = false;
     let nearId: GameId | null = null;
     let lastSent = 0;
-    const partners = new Map<string, { group: THREE.Group; x: number; z: number; emote?: EmoteId; bubble?: THREE.Sprite }>();
+    const partners = new Map<string, { group: THREE.Group; look: string; x: number; z: number; emote?: EmoteId; bubble?: THREE.Sprite }>();
 
     // ---------- sizing ----------
     const resize = () => {
@@ -348,11 +351,17 @@ export function Casino3D({ levelIndex, highestLevelIndex, newGames, others, onEn
         for (const o of live.current.others) {
           seen.add(o.id);
           let pr = partners.get(o.id);
+          if (pr && pr.look !== `${o.skin}/${o.title}`) {
+            world.scene.remove(pr.group); // changed clothes
+            pr = undefined;
+          }
           if (!pr) {
-            const group = makePartner(o.name, o.color);
+            const group = makePartner(o.name, o.color, o.skin, titleText(o.title));
+            pr = { group, look: `${o.skin}/${o.title}`, x: 0, z: 0 };
             world.scene.add(group);
             const s = to3(o.x, o.y);
-            pr = { group, x: s.x, z: s.z };
+            pr.x = s.x;
+            pr.z = s.z;
             partners.set(o.id, pr);
           }
           const at = o.game ? frontSpot(TABLES.find((x) => x.game === o.game)!) : { x: o.x, y: o.y };

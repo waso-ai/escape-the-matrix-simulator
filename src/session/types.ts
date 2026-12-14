@@ -22,6 +22,8 @@ export interface PlayerInfo {
   game: GameId | null;
   ready: boolean;
   tokens: number;
+  skin: string;
+  title: string;
 }
 
 export interface LevelSummary {

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, Check, Copy, Crown, Link2, Loader2, LogOut, Share2, Users, X } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../components/Button';
+import { LookButton } from '../components/CosmeticsPanel';
 import { PillChoice } from '../components/PillChoice';
 import { PlayersPanel } from '../components/PlayersPanel';
 import { QuestPanel } from '../components/QuestPanel';
@@ -225,6 +226,7 @@ export function CoopRoom({ onLeave }: { onLeave: () => void }) {
         </motion.div>
         <div className="flex flex-col gap-4">
           <PlayersPanel />
+          <LookButton />
           <QuestPanel title="Gemeinsame Quests" rows={coopQuestRows(room).slice(0, 4)} />
         </div>
       </div>

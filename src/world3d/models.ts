@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PLINKO_ROWS } from '../shared/logic/plinko';
+import { getSkin, type Skin } from '../shared/cosmetics';
 import type { TablePlacement } from '../world/layout';
 import {
   blackjackFeltTexture,
@@ -205,14 +206,24 @@ export function makeDealer(vest = '#16131b', tie = '#c8283c'): Dealer {
 }
 
 /** Co-op partner: glowing figure with name tag (players have no detailed body). */
-export function makePartner(name: string, color: string) {
+export function makePartner(name: string, color: string, skinId: string, title: string) {
   const g = new THREE.Group();
-  const body = new THREE.MeshStandardMaterial({ color, emissive: new THREE.Color(color), emissiveIntensity: 0.35, roughness: 0.4, transparent: true, opacity: 0.85 });
+  const skin = getSkin(skinId);
+  const main = skin.body ?? color;
+  const body = new THREE.MeshStandardMaterial({
+    color: main,
+    emissive: new THREE.Color(skin.id === 'code' ? '#12994a' : main),
+    emissiveIntensity: skin.glow,
+    metalness: skin.metal * 0.6, // full metal looks black without an environment map
+    roughness: 0.4,
+    transparent: skin.opacity < 1,
+    opacity: skin.opacity,
+  });
   g.add(mesh(new THREE.CapsuleGeometry(0.22, 0.75, 6, 16), body, 0, 0.95, 0));
   g.add(mesh(new THREE.SphereGeometry(0.17, 20, 14), body, 0, 1.62, 0));
-  g.add(mesh(new THREE.BoxGeometry(0.22, 0.06, 0.05), mat('#0b0a0f'), 0, 1.65, 0.14)); // visor
-  const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTagTexture(name, color), depthTest: false }));
-  tag.scale.set(0.9, 0.225, 1);
+  g.add(mesh(new THREE.BoxGeometry(0.22, 0.06, 0.05), skin.body ? mat(skin.visor, { emissive: skin.visor, emissiveIntensity: 0.9 }) : mat(skin.visor), 0, 1.65, 0.14)); // visor
+  const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTagTexture(name, color, title), depthTest: false }));
+  tag.scale.set(0.9, title ? 0.319 : 0.225, 1);
   tag.position.y = 2.1;
   tag.renderOrder = 10;
   g.add(tag);
@@ -226,13 +237,15 @@ export interface Hands {
   reach: () => void;
 }
 
-function hand(side: 1 | -1) {
+function hand(side: 1 | -1, look: Skin) {
   const g = new THREE.Group();
-  const skin = SKIN();
-  const sleeve = mat('#141118', { rough: 0.6 });
+  const shiny = look.metal > 0.5;
+  const skin = mat(look.hand, { rough: shiny ? 0.3 : 0.75, metal: shiny ? 0.5 : 0, ...(look.glow >= 0.4 && look.body ? { emissive: look.hand, emissiveIntensity: 0.35 } : {}) });
+  const sleeve = mat(look.sleeve, { rough: 0.6 });
+  const cuff = mat(look.cuff, { metal: 0.6, rough: 0.3 });
   // sleeve with gold cuff (forearm going back towards the camera)
   g.add(mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.3, 14), sleeve, 0, 0, 0.17).rotateX(Math.PI / 2));
-  g.add(mesh(new THREE.CylinderGeometry(0.047, 0.047, 0.02, 14), GOLD_MAT(), 0, 0, 0.025).rotateX(Math.PI / 2));
+  g.add(mesh(new THREE.CylinderGeometry(0.047, 0.047, 0.02, 14), look.id === 'classic' ? GOLD_MAT() : cuff, 0, 0, 0.025).rotateX(Math.PI / 2));
   g.add(mesh(new THREE.CylinderGeometry(0.035, 0.038, 0.05, 12), skin, 0, 0, -0.005).rotateX(Math.PI / 2)); // wrist
   // palm
   const palm = mesh(new THREE.BoxGeometry(0.075, 0.025, 0.085), skin, 0, 0, -0.07);
@@ -259,10 +272,10 @@ function hand(side: 1 | -1) {
   return g;
 }
 
-export function makeHands(): Hands {
+export function makeHands(skinId: string): Hands {
   const g = new THREE.Group();
-  const left = hand(-1);
-  const right = hand(1);
+  const left = hand(-1, getSkin(skinId));
+  const right = hand(1, getSkin(skinId));
   g.add(left, right);
   let reachT = 1;
   let walkPhase = 0;

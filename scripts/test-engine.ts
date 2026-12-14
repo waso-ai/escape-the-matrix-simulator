@@ -16,6 +16,9 @@ import { GLITCHES, GLITCH_CONFIG, GLITCH_KINDS, drawGlitch, glitchBonus, project
 import { EMOTE_LIMIT, allowEmote, getTeamLevel, inviteCode, inviteLink, isEmote, splitCost, teamFactors, votesNeeded } from '../src/shared/team.ts';
 import { compareEntries, createDailyRun, dailyDate, dailyDef, dailyRngs } from '../src/shared/daily.ts';
 import { MemoryStore } from '../server/leaderboard.ts';
+import { ACHIEVEMENTS, trackAchievements, type AchievementEvent, type AchievementStates } from '../src/shared/achievements.ts';
+import { CATALOG, DEFAULT_LOOK, cleanLook, cosmeticKey, titleText, type CosmeticKind } from '../src/shared/cosmetics.ts';
+import { freshProfile, migrateProfile, ownedCount, owns } from '../src/session/profile.ts';
 import { multiplierAt } from '../src/shared/logic/crash.ts';
 import { SPAWN, TABLES, findPath, frontSpot, isFree, moveWithCollision, nearbyTable } from '../src/world/layout.ts';
 
@@ -629,6 +632,85 @@ test('Rangliste: Ziel erreicht vor Kontostand, ein Eintrag pro Name, eigener Pla
   assert.equal(anna.used, true);
   assert.deepEqual(nobody, { used: false, own: null });
   assert.ok(compareEntries({ name: 'a', won: false, balance: 5, timeMs: 1 }, { name: 'b', won: false, balance: 5, timeMs: 2 }) < 0);
+});
+
+test('Erfolge: jeder ist erreichbar, schaltet genau einmal frei und bringt gültige Belohnungen', () => {
+  const lvl = (o: object): AchievementEvent => ({ type: 'level', mode: 'solo', won: true, levelIndex: 0, red: false, minBalance: 50, timeUsedMs: 100_000, players: 1, ...o });
+  const rnd = (o: object): AchievementEvent => ({ type: 'round', game: 'coinflip', wager: 100, returned: 0, data: { game: 'coinflip', result: 'tails' }, allIn: false, glitch: false, ...o });
+  let states: AchievementStates = {};
+  const order: string[] = [];
+  const run = (e: AchievementEvent, times = 1) => {
+    for (let i = 0; i < times; i++) {
+      const r = trackAchievements(states, e);
+      states = r.states;
+      order.push(...r.unlocked.map((a) => a.id));
+    }
+  };
+  run(lvl({ won: false }));
+  run(lvl({ mode: 'daily' }));
+  assert.equal(order.length, 0, 'losing and the daily level do not count for the ladder');
+  run(lvl({}));
+  assert.equal(order.join(), 'level-1');
+  run(lvl({ levelIndex: 2, red: true }));
+  run(lvl({ levelIndex: 3 }));
+  run(lvl({ levelIndex: 5 }));
+  assert.ok(order.includes('legend') && !order.includes('red-legend'));
+  run(lvl({ levelIndex: 5, red: true }));
+  run(lvl({ levelIndex: 6, minBalance: 9, timeUsedMs: 59_000 }));
+  run(lvl({ mode: 'coop', players: 4 }));
+  run(lvl({}), 3);
+  run(rnd({ allIn: true, returned: 196, glitch: true }), 10);
+  run(rnd({ game: 'blackjack', returned: 250, data: { game: 'blackjack', player: [], dealer: [], hole: false, outcome: 'blackjack' } }), 9);
+  assert.ok(!order.includes('blackjack-10'));
+  run(rnd({ game: 'blackjack', returned: 250, data: { game: 'blackjack', player: [], dealer: [], hole: false, outcome: 'blackjack' } }));
+  run(rnd({ game: 'crash', returned: 1000, data: { game: 'crash', growth: 0, crashPoint: 12, cashedAt: 10 } }));
+  run(rnd({ game: 'mines', returned: 900, data: { game: 'mines', count: 3, revealed: Array.from({ length: 10 }, (_, i) => i), hit: null, mines: [] } }));
+  run(rnd({ game: 'hilo', returned: 900, data: { game: 'hilo', card: { rank: 1, suit: '♠' }, mult: 9, steps: 5, end: 'cashout' } }));
+  for (const g of GAME_META) run(rnd({ game: g.id }));
+  run(rnd({ returned: 10_000 }));
+  run(rnd({}), 1000);
+  run({ type: 'daily', rank: 30 });
+  assert.ok(!order.includes('daily-top10'));
+  run({ type: 'daily', rank: 1 }, 4);
+  run({ type: 'quest' }, 15);
+  run({ type: 'cosmetics', owned: 12 });
+  assert.deepEqual([...order].sort(), ACHIEVEMENTS.map((a) => a.id).sort());
+  assert.ok(ACHIEVEMENTS.length >= 20 && ACHIEVEMENTS.length <= 30);
+
+  const keys = ACHIEVEMENTS.flatMap((a) => a.unlocks ?? []);
+  assert.equal(new Set(keys).size, keys.length);
+  const all = { bought: [] as string[], achievements: states };
+  for (const kind of Object.keys(CATALOG) as CosmeticKind[])
+    for (const [i, x] of CATALOG[kind].entries()) {
+      const key = cosmeticKey(kind, x.id);
+      assert.equal([i === 0, !!x.cost, keys.includes(key)].filter(Boolean).length, 1, `${key} has exactly one way to get it`);
+      assert.equal(owns(all, kind, x.id), !x.cost);
+    }
+  for (const k of keys) assert.ok(CATALOG[k.split(':')[0] as CosmeticKind].some((x) => cosmeticKey(k.split(':')[0] as CosmeticKind, x.id) === k), k);
+});
+
+test('Profil: alte Spielstände werden übernommen, Erfolge nachgetragen, Aussehen geprüft', () => {
+  const old = {
+    version: 2, levelIndex: 4, highestLevelIndex: 4, tokens: 37, tokensEarned: 90, upgrades: { time: 2 }, stock: {}, quests: { 'e-slots5': { progress: 5, done: true } },
+    seenUnlocks: ['slots'], stats: { rounds: 250, wagered: 5000, returned: 4900, biggestWin: 800, levelsCleared: 6, levelsFailed: 2 }, settings: { sound: false, fastAnimations: true }, run: null,
+  };
+  const p = migrateProfile(JSON.parse(JSON.stringify(old)));
+  for (const [k, v] of Object.entries(old)) assert.deepEqual((p as unknown as Record<string, unknown>)[k], v, k);
+  assert.ok(p.tutorialDone && p.introSeen && !p.hardcore);
+  assert.ok(p.achievements['level-1'].done && p.achievements['level-4'].done && p.achievements['rounds-100'].done);
+  assert.deepEqual(p.achievements['rounds-1000'], { progress: 250, done: false });
+  assert.deepEqual(p.achievements['levels-10'], { progress: 6, done: false });
+  assert.equal(p.achievements.legend, undefined);
+  assert.ok(owns(p, 'table', 'matrix') && !owns(p, 'skin', 'neon'));
+  assert.equal(ownedCount(p), 2);
+  assert.deepEqual(p.look, DEFAULT_LOOK);
+  assert.deepEqual(migrateProfile(JSON.parse(JSON.stringify(p))), p, 'loading twice changes nothing');
+  const cheat = migrateProfile({ ...p, look: { skin: 'neon', table: 'matrix', title: 'gibtsnicht' } });
+  assert.deepEqual(cheat.look, { skin: 'classic', table: 'matrix', title: 'none' });
+  for (const bad of [null, 5, 'x', {}, { version: 1 }, { version: 2 }]) assert.deepEqual(migrateProfile(bad), freshProfile());
+  assert.deepEqual(cleanLook({ skin: '<script>', title: 7 }), DEFAULT_LOOK);
+  assert.equal(titleText('none'), '');
+  assert.equal(titleText('legend'), 'Legende');
 });
 
 console.log(`\n${passed} Tests bestanden`);

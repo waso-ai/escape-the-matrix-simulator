@@ -423,7 +423,7 @@ b2.ws.close();
   const [p1, p2, p3, p4] = team;
   const extra = new Client();
   await Promise.all([...team, extra].map((c) => c.open()));
-  p1.send({ t: 'create', name: 'Eins' });
+  p1.send({ t: 'create', name: 'Eins', look: { skin: 'neon', title: 'gefälscht' } });
   await p1.until((c) => !!c.room);
   for (const [i, c] of [p2, p3, p4].entries()) {
     c.send({ t: 'join', code: p1.code, name: ['Zwei', 'Drei', 'Vier'][i] });
@@ -440,6 +440,12 @@ b2.ws.close();
   assert.equal(p3.room!.run!.balance, 200);
   assert.equal(p3.room!.run!.target, 600);
   step('Vier Spieler: Raum voll ab dem fünften, Start erst wenn alle bereit sind, 200 → 600 Coins');
+
+  const seen = () => p4.room!.players.map((p) => `${p.skin}/${p.title}`);
+  assert.deepEqual(seen(), ['neon/none', 'classic/none', 'classic/none', 'classic/none'], 'unknown ids are dropped');
+  p3.send({ t: 'look', look: { skin: 'gold', title: 'legend' } });
+  await p4.until(() => seen()[2] === 'gold/legend');
+  step('Skin und Titel sind für alle sichtbar, unbekannte Werte werden verworfen');
 
   p2.send({ t: 'emote', e: 'roulette' });
   await p4.until((c) => c.emotes.some((x) => x.id === p2.id && x.e === 'roulette'));

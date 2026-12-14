@@ -26,7 +26,7 @@ export function LevelProgress({ balance, startCapital, target, compact }: Props)
               </>
             )}
           </span>
-          <span className="font-mono text-muted tabular">
+          <span className="shrink-0 whitespace-nowrap font-mono text-muted tabular">
             <span className="text-text">{formatCoins(balance)}</span> / {formatCoins(target)}
           </span>
         </div>

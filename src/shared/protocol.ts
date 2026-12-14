@@ -1,4 +1,5 @@
 /** WebSocket protocol between the co-op client and the authoritative game server. */
+import type { Look } from './cosmetics.ts';
 import type { DailyBoard, DailyDef } from './daily.ts';
 import type { GameId } from './games.ts';
 import type { QuestDef, QuestStates } from './quests.ts';
@@ -18,7 +19,13 @@ export interface NetPlayer {
   tokens: number;
   /** Last known position on the casino floor (world units). */
   pos?: { x: number; y: number };
+  /** Cosmetic ids from cosmetics.ts. */
+  skin: string;
+  title: string;
 }
+
+/** What the others see of me. */
+export type NetLook = Pick<Look, 'skin' | 'title'>;
 
 export interface NetFeedItem {
   id: string;
@@ -82,8 +89,9 @@ export interface RoomSnapshot {
 }
 
 export type ClientMsg =
-  | { t: 'create'; name: string; v: number }
-  | { t: 'join'; code: string; name: string; v: number }
+  | { t: 'create'; name: string; v: number; look: NetLook }
+  | { t: 'join'; code: string; name: string; v: number; look: NetLook }
+  | { t: 'look'; look: NetLook }
   | { t: 'rejoin'; code: string; playerId: string; secret: string; v: number; fresh?: boolean }
   /** Start the daily challenge (scored if the name still has its attempt today). */
   | { t: 'daily'; name: string; v: number }

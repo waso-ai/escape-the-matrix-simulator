@@ -78,7 +78,7 @@ export function SettingsModal({ open, onClose, onReset, canReset, coop }: { open
         <div className="rounded-2xl border border-lose/20 bg-lose/[0.04] p-4">
           {confirm ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-sm">Solo-Fortschritt, Tokens, Upgrades und Quests werden gelöscht. Sicher?</span>
+              <span className="text-sm">Solo-Fortschritt, Tokens, Upgrades und Quests werden gelöscht, Erfolge und Aussehen bleiben. Sicher?</span>
               <div className="flex gap-2">
                 <Button size="sm" onClick={() => setConfirm(false)}>
                   Abbrechen
@@ -100,7 +100,7 @@ export function SettingsModal({ open, onClose, onReset, canReset, coop }: { open
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="font-semibold">Neues Solo-Spiel</div>
-                <div className="text-xs text-muted">Startet wieder bei Rookie</div>
+                <div className="text-xs text-muted">Startet wieder bei Level 1</div>
               </div>
               <Button size="sm" variant="danger" onClick={() => setConfirm(true)} disabled={!canReset}>
                 <Trash2 size={14} /> Zurücksetzen

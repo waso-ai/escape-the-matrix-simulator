@@ -2,7 +2,10 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Lock } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { branchPath, crack, crackCount } from './cracks';
+import { avatarStyle } from '../components/Avatar';
 import { Bubble } from '../components/Emotes';
+import { useSolo } from '../hooks/useCasino';
+import { getTableDesign, titleText } from '../shared/cosmetics';
 import { GAMES, type GameDefinition } from '../data/games';
 import type { GameId } from '../shared/games';
 import type { EmoteId } from '../shared/team';
@@ -37,6 +40,8 @@ export interface OtherAvatar {
   x: number;
   y: number;
   game: GameId | null;
+  skin: string;
+  title: string;
   /** Quick-chat message shown right now. */
   emote?: EmoteId;
 }
@@ -106,6 +111,8 @@ export function CasinoWorld({ levelIndex, highestLevelIndex, newGames, playerNam
   const [walking, setWalking] = useState(false);
 
   const games = Object.fromEntries(GAMES.map((g) => [g.id, g])) as Record<GameId, GameDefinition>;
+  const look = useSolo().getProfile().look;
+  const design = getTableDesign(look.table);
   const locked = (id: GameId) => games[id].unlockLevel > highestLevelIndex;
 
   const flash = useCallback((msg: string) => {
@@ -352,6 +359,7 @@ export function CasinoWorld({ levelIndex, highestLevelIndex, newGames, playerNam
         {/* Tables */}
         {TABLES.map((t) => {
           const g = games[t.game];
+          const felt = design.felt ?? t.felt;
           const isLocked = locked(t.game);
           const isNear = near?.game === t.game;
           const isNew = newGames.includes(t.game);
@@ -373,7 +381,7 @@ export function CasinoWorld({ levelIndex, highestLevelIndex, newGames, playerNam
                   style={{
                     borderRadius: radius,
                     borderColor: isNear ? '#ffe4a0' : 'rgb(233 196 106 / 0.55)',
-                    background: `radial-gradient(ellipse at 50% 35%, color-mix(in oklab, ${t.felt} 75%, white 12%), ${t.felt} 60%, color-mix(in oklab, ${t.felt} 70%, black))`,
+                    background: `radial-gradient(ellipse at 50% 35%, color-mix(in oklab, ${felt} 75%, white 12%), ${felt} 60%, color-mix(in oklab, ${felt} 70%, black))`,
                     boxShadow: isNear
                       ? '0 0 0 2px rgb(255 228 160 / 0.4), 0 0 40px rgb(233 196 106 / 0.55), 0 14px 30px rgb(0 0 0 / 0.7)'
                       : isNew
@@ -424,11 +432,12 @@ export function CasinoWorld({ levelIndex, highestLevelIndex, newGames, playerNam
                   <Bubble key={o.emote} emote={o.emote} small />
                 </div>
               )}
-              <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-white/80 font-display text-[clamp(9px,1.1vw,16px)] font-black text-ink shadow-[0_6px_12px_rgb(0_0_0/0.6)]" style={{ background: o.color }}>
+              <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-white/80 font-display text-[clamp(9px,1.1vw,16px)] font-black text-ink shadow-[0_6px_12px_rgb(0_0_0/0.6)]" style={avatarStyle(o.skin, o.color)}>
                 {o.name.slice(0, 1).toUpperCase()}
               </div>
               <div className="absolute left-1/2 top-[112%] -translate-x-1/2 whitespace-nowrap rounded-full bg-black/75 px-1.5 text-[clamp(7px,0.8vw,11px)] font-bold" style={{ color: o.color }}>
                 {o.name}
+                {o.title !== 'none' && <span className="font-normal opacity-80"> · {titleText(o.title)}</span>}
                 {o.game ? ` · spielt ${games[o.game].name}` : ''}
               </div>
             </div>
@@ -444,7 +453,7 @@ export function CasinoWorld({ levelIndex, highestLevelIndex, newGames, playerNam
           <div className="absolute inset-[-30%] rounded-full bg-[radial-gradient(circle,rgb(233_196_106/0.35),transparent_65%)]" />
           <div className={`relative h-full w-full ${walking ? 'avatar-walk' : ''}`}>
             <div className="absolute left-1/2 top-[-34%] h-0 w-0 -translate-x-1/2 border-x-[5px] border-b-[8px] border-x-transparent" style={{ borderBottomColor: playerColor, transform: 'translateX(-50%) rotate(var(--face, 0deg))', transformOrigin: '50% 260%' }} />
-            <div className="flex h-full w-full items-center justify-center rounded-full border-[3px] border-[#fff1c4] font-display text-[clamp(9px,1.1vw,16px)] font-black text-ink shadow-[0_0_18px_rgb(233_196_106/0.7),0_6px_12px_rgb(0_0_0/0.6)]" style={{ background: playerColor }}>
+            <div className="flex h-full w-full items-center justify-center rounded-full border-[3px] border-[#fff1c4] font-display text-[clamp(9px,1.1vw,16px)] font-black text-ink shadow-[0_0_18px_rgb(233_196_106/0.7),0_6px_12px_rgb(0_0_0/0.6)]" style={avatarStyle(look.skin, playerColor)}>
               {playerName.slice(0, 1).toUpperCase()}
             </div>
           </div>

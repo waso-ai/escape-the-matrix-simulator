@@ -14,6 +14,7 @@ import { UnlockOverlay } from './components/UnlockOverlay';
 import { GAMES, getGame } from './data/games';
 import { CasinoContext, useRemote, useSolo } from './hooks/useCasino';
 import { CasinoFloor } from './pages/CasinoFloor';
+import { CollectionPage } from './pages/CollectionPage';
 import { CoopLobby, CoopRoom, CoopShop } from './pages/CoopPages';
 import { DailyLeaveModal, DailyPage, DailyResult } from './pages/DailyPage';
 import { GamePage } from './pages/GamePage';
@@ -22,14 +23,15 @@ import { SoloShop } from './pages/SoloShop';
 import { remoteSession } from './session/RemoteSession';
 import { singleStore } from './session/SingleStore';
 import type { GameId } from './shared/games';
+import { getTableDesign } from './shared/cosmetics';
 import { ESCAPE_LEVEL_INDEX, getLevel } from './shared/levels';
 import { inviteCode } from './shared/team';
 import { rainOpacity } from './world/cracks';
 
-type Screen = 'menu' | 'floor' | 'game' | 'shop' | 'coop' | 'daily';
+type Screen = 'menu' | 'floor' | 'game' | 'shop' | 'coop' | 'daily' | 'collection';
 
 const NAV_KEY = 'gilded-ascent:nav';
-const SCREENS: Screen[] = ['menu', 'floor', 'game', 'shop', 'coop', 'daily'];
+const SCREENS: Screen[] = ['menu', 'floor', 'game', 'shop', 'coop', 'daily', 'collection'];
 
 function readNav(): { screen?: Screen; gameId?: GameId } {
   try {
@@ -80,6 +82,19 @@ export default function App() {
     root.style.setProperty('--level-accent', level.theme.accent);
     root.style.setProperty('--level-soft', level.theme.accentSoft);
   }, [level]);
+
+  // ---------- table design chosen by the player ----------
+  const table = profile.look.table;
+  useEffect(() => {
+    const root = document.documentElement;
+    const { felt } = getTableDesign(table);
+    root.dataset.felt = table;
+    if (felt) {
+      root.style.setProperty('--felt-1', `color-mix(in oklab, ${felt} 88%, white)`);
+      root.style.setProperty('--felt-2', felt);
+      root.style.setProperty('--felt-3', `color-mix(in oklab, ${felt} 55%, black)`);
+    } else for (const n of [1, 2, 3]) root.style.removeProperty(`--felt-${n}`);
+  }, [table]);
 
   // ---------- solo clock runs only inside the casino ----------
   const soloInCasino = !inCoop && (screen === 'floor' || screen === 'game') && !solo.summary;
@@ -189,6 +204,9 @@ export default function App() {
   } else if (screen === 'daily') {
     page = <DailyPage onBack={() => setScreen('menu')} />;
     pageKey = 'daily';
+  } else if (screen === 'collection') {
+    page = <CollectionPage onBack={() => setScreen('menu')} />;
+    pageKey = 'collection';
   } else if (screen === 'shop') {
     page = <SoloShop onStart={startSolo} onBack={() => setScreen('menu')} />;
     pageKey = 'shop';
@@ -216,7 +234,7 @@ export default function App() {
     );
     pageKey = 'floor';
   } else {
-    page = <MainMenu onStartSolo={startSolo} onShop={() => setScreen('shop')} onCoop={() => setScreen('coop')} onDaily={() => setScreen('daily')} />;
+    page = <MainMenu onStartSolo={startSolo} onShop={() => setScreen('shop')} onCoop={() => setScreen('coop')} onDaily={() => setScreen('daily')} onCollection={() => setScreen('collection')} />;
     pageKey = 'menu';
   }
 
@@ -332,8 +350,8 @@ export default function App() {
         <Tutorial place={soloInCasino && view.run.status === 'running' ? (screen === 'game' ? 'game' : 'floor') : null} />
 
         <QuestToasts
-          toasts={inCoop ? coopToasts : solo.toasts}
-          onDismiss={(id) => (inCoop ? setCoopToasts((t) => t.filter((x) => x.id !== id)) : solo.dismissToast(Number(id)))}
+          toasts={inCoop ? [...coopToasts, ...solo.toasts] : solo.toasts}
+          onDismiss={(id) => (typeof id === 'number' ? solo.dismissToast(id) : setCoopToasts((t) => t.filter((x) => x.id !== id)))}
         />
         <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} onReset={() => setScreen('menu')} canReset={!inCoop && view.run.status !== 'running'} coop={inCoop} />
       </div>

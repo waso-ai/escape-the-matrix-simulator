@@ -55,7 +55,7 @@ export function CasinoFloor({ onOpenGame, onLeave, newGames = [] }: Props) {
         .filter(({ p }) => p.id !== view.me && p.connected)
         .map(({ p, i }) => {
           const pos = remoteSession.getPosition(p.id) ?? { x: 800, y: 920 };
-          return { id: p.id, name: p.name, color: playerColor(i), x: pos.x, y: pos.y, game: p.game, emote: bubbles[p.id] };
+          return { id: p.id, name: p.name, color: playerColor(i), x: pos.x, y: pos.y, game: p.game, emote: bubbles[p.id], skin: p.skin, title: p.title };
         })
     : [];
 

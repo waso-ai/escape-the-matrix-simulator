@@ -11,6 +11,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { cleanLook } from '../src/shared/cosmetics.ts';
 import { BOARD_SIZE, createDailyRun, dailyDate, dailyDef, dailyRngs, type DailyDef } from '../src/shared/daily.ts';
 import { GAME_BY_ID, isGameId, type GameId } from '../src/shared/games.ts';
 import { GLITCHES, glitchText } from '../src/shared/glitch.ts';
@@ -41,6 +42,8 @@ interface Player {
   ready: boolean;
   tokens: number;
   pos?: { x: number; y: number };
+  skin: string;
+  title: string;
   /** Times of the last quick-chat messages (rate limit). */
   emotes: number[];
 }
@@ -123,7 +126,7 @@ function snapshot(room: Room): RoomSnapshot {
     code: room.code,
     phase: room.phase,
     hostId: room.hostId,
-    players: room.players.map((p) => ({ id: p.id, name: p.name, connected: !!p.socket, game: p.game, ready: p.ready, tokens: p.tokens, pos: p.pos })),
+    players: room.players.map((p) => ({ id: p.id, name: p.name, connected: !!p.socket, game: p.game, ready: p.ready, tokens: p.tokens, pos: p.pos, skin: p.skin, title: p.title })),
     levelIndex: room.levelIndex,
     highestLevelIndex: room.highestLevelIndex,
     run: room.run,
@@ -236,10 +239,15 @@ async function startDaily(ws: WebSocket, name: string) {
   broadcast(room);
 }
 
+function newPlayer(ws: WebSocket, name: string, rawLook?: unknown): Player {
+  const { skin, title } = cleanLook(rawLook);
+  return { id: randomUUID(), secret: randomUUID(), name, socket: ws, game: null, ready: false, tokens: 0, emotes: [], skin, title };
+}
+
 /** Create a room with its first player and tell them their seat. */
-function newRoom(ws: WebSocket, name: string): Room {
+function newRoom(ws: WebSocket, name: string, look?: unknown): Room {
   const code = newCode();
-  const player: Player = { id: randomUUID(), secret: randomUUID(), name, socket: ws, game: null, ready: false, tokens: 0, emotes: [] };
+  const player = newPlayer(ws, name, look);
   const room: Room = {
     code,
     phase: 'lobby',
@@ -387,7 +395,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
   switch (msg.t) {
     case 'create': {
       if (me) return send(ws, { t: 'error', message: 'Du bist schon in einem Raum.' });
-      const r = newRoom(ws, cleanName(msg.name));
+      const r = newRoom(ws, cleanName(msg.name), msg.look);
       const { id, name } = r.players[0];
       feed(r, { player: id, playerName: name, kind: 'info', text: `${name} hat den Raum erstellt` });
       broadcast(r);
@@ -422,6 +430,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
         closeRounds(r, gone);
         gone.socket = ws;
         gone.secret = randomUUID();
+        Object.assign(gone, { skin: cleanLook(msg.look).skin, title: cleanLook(msg.look).title });
         socketInfo.set(ws, { code: r.code, playerId: gone.id });
         send(ws, { t: 'welcome', code: r.code, playerId: gone.id, secret: gone.secret });
         feed(r, { player: gone.id, playerName: gone.name, kind: 'info', text: `${gone.name} ist wieder da` });
@@ -429,7 +438,7 @@ function handle(ws: WebSocket, msg: ClientMsg) {
         return;
       }
       if (r.players.length >= MAX_PLAYERS) return send(ws, { t: 'error', message: 'Der Raum ist bereits voll.' });
-      const player: Player = { id: randomUUID(), secret: randomUUID(), name, socket: ws, game: null, ready: false, tokens: 0, emotes: [] };
+      const player = newPlayer(ws, name, msg.look);
       r.players.push(player);
       socketInfo.set(ws, { code: r.code, playerId: player.id });
       send(ws, { t: 'welcome', code: r.code, playerId: player.id, secret: player.secret });
@@ -538,6 +547,13 @@ function handle(ws: WebSocket, msg: ClientMsg) {
       me.pos = { x: Math.max(0, Math.min(1600, Math.round(x))), y: Math.max(0, Math.min(1000, Math.round(y))) };
       const relay = JSON.stringify({ t: 'pos', id: me.id, ...me.pos } satisfies ServerMsg);
       for (const p of room.players) if (p !== me && p.socket && p.socket.readyState === p.socket.OPEN) p.socket.send(relay);
+      return;
+    }
+    case 'look': {
+      const { skin, title } = cleanLook(msg.look);
+      if (skin === me.skin && title === me.title) return;
+      Object.assign(me, { skin, title });
+      broadcast(room);
       return;
     }
     case 'emote': {

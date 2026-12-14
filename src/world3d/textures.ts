@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WHEEL_COLORS, WHEEL_SEGMENTS } from '../shared/logic/wheel';
+import { getTableDesign, type TableDesign } from '../shared/cosmetics';
 import { crack } from '../world/cracks';
 import { WHEEL_ORDER, colorOf } from '../shared/logic/roulette';
 
@@ -129,8 +130,8 @@ export function signTexture(title: string, sub: string, state: 'open' | 'locked'
   });
 }
 
-export function nameTagTexture(name: string, color: string) {
-  return canvasTexture(384, 96, (ctx, w, h) => {
+export function nameTagTexture(name: string, color: string, title = '') {
+  return canvasTexture(384, title ? 136 : 96, (ctx, w, h) => {
     ctx.beginPath();
     ctx.roundRect(4, 4, w - 8, h - 8, 40);
     ctx.fillStyle = 'rgba(0,0,0,0.75)';
@@ -142,7 +143,12 @@ export function nameTagTexture(name: string, color: string) {
     ctx.font = `800 46px ${SANS}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(name, w / 2, h / 2 + 2, w - 30);
+    ctx.fillText(name, w / 2, title ? 46 : h / 2 + 2, w - 30);
+    if (title) {
+      ctx.fillStyle = '#f4eee1';
+      ctx.font = `600 32px ${SANS}`;
+      ctx.fillText(title, w / 2, 96, w - 40);
+    }
   });
 }
 
@@ -165,13 +171,32 @@ export function bubbleTexture(text: string) {
   });
 }
 
-export function feltTexture(color: string, draw?: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, w = 512, h = 512) {
+/** Table design of the player; set before the casino is built. */
+let design: TableDesign = getTableDesign('classic');
+export function setTableDesign(id: string) {
+  design = getTableDesign(id);
+}
+
+export function feltTexture(ownColor: string, draw?: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, w = 512, h = 512) {
   return canvasTexture(w, h, (ctx) => {
+    const color = design.felt ?? ownColor;
     const g = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, w * 0.7);
     g.addColorStop(0, shade(color, 18));
-    g.addColorStop(1, shade(color, -25));
+    g.addColorStop(1, shade(color, design.code ? -5 : -25));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, w, h);
+    if (design.code) {
+      const cell = 20;
+      ctx.font = `${cell - 4}px "JetBrains Mono", monospace`;
+      for (let x = 0; x < w; x += cell) {
+        const head = Math.random() * h;
+        for (let y = cell; y < h; y += cell) {
+          const d = (head - y + h) % h;
+          ctx.fillStyle = `rgba(61,255,139,${Math.max(0.06, 0.5 - d / 300)})`;
+          ctx.fillText('アカサタナハ01345789'[Math.floor(Math.random() * 14)], x, y);
+        }
+      }
+    }
     for (let i = 0; i < 3000; i++) {
       ctx.fillStyle = `rgba(0,0,0,${Math.random() * 0.06})`;
       ctx.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5);

@@ -21,8 +21,8 @@ export function BalanceDisplay({ balance, size = 'md' }: { balance: number; size
     if (diff === 0) return;
     const id = performance.now();
     setDeltas((d) => [...d.slice(-2), { id, value: diff }]);
-    const t = setTimeout(() => setDeltas((d) => d.filter((x) => x.id !== id)), 1400);
-    return () => clearTimeout(t);
+    // No cleanup: the next change within 1.4 s would cancel it and the old number would stay forever.
+    setTimeout(() => setDeltas((d) => d.filter((x) => x.id !== id)), 1400);
   }, [balance]);
 
   return (

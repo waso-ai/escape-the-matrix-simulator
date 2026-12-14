@@ -1,4 +1,6 @@
-import { GAME_BY_ID, GAME_META, type GameId } from '../shared/games';
+import { trackAchievements, type AchievementEvent } from '../shared/achievements';
+import { CATALOG, cosmeticKey, type CosmeticKind } from '../shared/cosmetics';
+import { GAME_BY_ID, type GameId } from '../shared/games';
 import { getLevel } from '../shared/levels';
 import {
   activeSoloQuests,
@@ -8,18 +10,16 @@ import {
   tokenPct,
   type QuestDef,
   type QuestEvent,
-  type QuestStates,
 } from '../shared/quests';
 import {
   createRun,
   openWagerOf,
   startRun,
   timeLeftMs,
-  upgradeRun,
   type RunState,
   type SettleOutcome,
 } from '../shared/run';
-import { GLITCHES, glitchText } from '../shared/glitch';
+import { GLITCHES, glitchText, isActive } from '../shared/glitch';
 import { cryptoRng } from '../shared/rng';
 import type { RoundAction, RoundInput, RoundView } from '../shared/rounds';
 import { RunRuntime } from '../shared/runtime';
@@ -28,99 +28,26 @@ import {
   computeEffects,
   consumeStock,
   purchaseInfo,
-  type ConsumableStock,
-  type OwnedUpgrades,
 } from '../shared/upgrades';
 import { sfx, setSoundEnabled } from '../systems/SoundSystem';
+import { freshProfile, migrateProfile, ownedCount, owns, type Profile, type Settings } from './profile';
 import { newTxId, type CasinoSession, type CasinoView, type FeedItem, type LevelSummary } from './types';
 
-export interface Settings {
-  sound: boolean;
-  fastAnimations: boolean;
-}
-
-export interface Stats {
-  rounds: number;
-  wagered: number;
-  returned: number;
-  biggestWin: number;
-  levelsCleared: number;
-  levelsFailed: number;
-}
-
-export interface Profile {
-  version: 2;
-  levelIndex: number;
-  highestLevelIndex: number;
-  tokens: number;
-  tokensEarned: number;
-  upgrades: OwnedUpgrades;
-  stock: ConsumableStock;
-  quests: QuestStates;
-  seenUnlocks: GameId[];
-  stats: Stats;
-  settings: Settings;
-  /** Active level attempt (paused while in the menu / after a reload). */
-  run: RunState | null;
-  /** Hardcore mode: a failed level restarts at level 1. */
-  hardcore: boolean;
-  /** Highest level cleared in hardcore mode. */
-  hardcoreBest: number;
-  /** The guided tour was finished or skipped. */
-  tutorialDone: boolean;
-  /** The story intro was shown (or skipped). */
-  introSeen: boolean;
-}
+export type { Profile, Settings, Stats } from './profile';
 
 export interface QuestToast {
   id: number;
   title: string;
+  /** Tokens, 0 for achievements. */
   reward: number;
+  kind?: 'achievement';
 }
 
 const KEY = 'gilded-ascent:profile:v2';
 
-function freshProfile(settings?: Settings): Profile {
-  return {
-    version: 2,
-    levelIndex: 0,
-    highestLevelIndex: 0,
-    tokens: 0,
-    tokensEarned: 0,
-    upgrades: {},
-    stock: {},
-    quests: {},
-    seenUnlocks: GAME_META.filter((g) => g.unlockLevel === 0).map((g) => g.id),
-    stats: { rounds: 0, wagered: 0, returned: 0, biggestWin: 0, levelsCleared: 0, levelsFailed: 0 },
-    settings: settings ?? { sound: true, fastAnimations: false },
-    run: null,
-    hardcore: false,
-    hardcoreBest: 0,
-    tutorialDone: false,
-    introSeen: false,
-  };
-}
-
-const played = (p: Profile) => (p.stats?.rounds ?? 0) > 0 || p.highestLevelIndex > 0;
-
 function loadProfile(): Profile {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return freshProfile();
-    const p = JSON.parse(raw) as Profile;
-    if (p?.version !== 2 || typeof p.levelIndex !== 'number' || typeof p.tokens !== 'number') return freshProfile();
-    const base = freshProfile();
-    const run = p.run && typeof p.run.balance === 'number' ? { ...upgradeRun(p.run), open: {} } : null; // open rounds are lost on reload
-    return {
-      ...base,
-      ...p,
-      stats: { ...base.stats, ...p.stats },
-      settings: { ...base.settings, ...p.settings },
-      // Profiles from before the tutorial existed: whoever has played doesn't need it.
-      tutorialDone: p.tutorialDone ?? played(p),
-      introSeen: p.introSeen ?? played(p),
-      run,
-    };
+    return migrateProfile(JSON.parse(localStorage.getItem(KEY) ?? 'null'));
   } catch {
     return freshProfile();
   }
@@ -284,8 +211,10 @@ class SingleStore implements CasinoSession {
     if (!rt) return null;
     this.closeRounds(input.game); // a round that was never finished
     const tx = newTxId('s');
+    const before = rt.run;
     const res = rt.play(tx, PLAYER, wager, input, Date.now());
     if (!res.ok) return null;
+    this.noteBet(tx, wager >= before.balance, isActive(before.glitch, before.playMs));
     this.profile = { ...this.profile, run: rt.run };
     this.emit();
     const due = rt.dueAt(tx);
@@ -314,9 +243,53 @@ class SingleStore implements CasinoSession {
 
   finish(tx: string) {
     const rt = this.runtime();
+    const state = rt?.rounds.get(tx);
     const out = rt?.finish(tx, PLAYER);
     if (!rt || !out) return;
+    if (out.ok && state) this.trackRound(tx, state);
     this.credit(out, rt);
+    this.emit();
+  }
+
+  // ---------- achievements (solo, co-op and daily challenge) ----------
+  private bets = new Map<string, { allIn: boolean; glitch: boolean }>();
+
+  /** Remember what was special about a bet until its round is over. */
+  noteBet(tx: string, allIn: boolean, glitch: boolean) {
+    this.bets.set(tx, { allIn, glitch });
+  }
+
+  trackRound(tx: string, r: Pick<RoundView, 'game' | 'wager' | 'returned' | 'data'>) {
+    const bet = this.bets.get(tx) ?? { allIn: false, glitch: false };
+    this.bets.delete(tx);
+    this.track({ type: 'round', game: r.game, wager: r.wager, returned: r.returned, data: r.data, ...bet });
+  }
+
+  track(event: AchievementEvent) {
+    const { states, unlocked } = trackAchievements(this.profile.achievements, event);
+    if (states === this.profile.achievements) return;
+    this.profile = { ...this.profile, achievements: states };
+    if (unlocked.length) {
+      this.toasts = [...this.toasts, ...unlocked.map((a) => ({ id: ++this.toastId, title: a.title, reward: 0, kind: 'achievement' as const }))];
+      sfx.levelUp();
+      if (event.type !== 'cosmetics') this.track({ type: 'cosmetics', owned: ownedCount(this.profile) });
+    }
+    this.emit();
+  }
+
+  buyCosmetic(kind: CosmeticKind, id: string): boolean {
+    const cost = CATALOG[kind].find((x) => x.id === id)?.cost;
+    if (!cost || cost > this.profile.tokens || owns(this.profile, kind, id)) return false;
+    this.profile = { ...this.profile, tokens: this.profile.tokens - cost, bought: [...this.profile.bought, cosmeticKey(kind, id)] };
+    sfx.win();
+    this.wear(kind, id);
+    this.track({ type: 'cosmetics', owned: ownedCount(this.profile) });
+    return true;
+  }
+
+  wear(kind: CosmeticKind, id: string) {
+    if (!owns(this.profile, kind, id)) return;
+    this.profile = { ...this.profile, look: { ...this.profile.look, [kind]: id } };
     this.emit();
   }
 
@@ -379,6 +352,7 @@ class SingleStore implements CasinoSession {
     this.levelLog.push({ def, reward });
     this.toasts = [...this.toasts, { id: ++this.toastId, title: def.title, reward }];
     this.pushInfo('quest', `Quest erfüllt: ${def.title} (+${reward} Tokens)`, reward);
+    if (def.tier !== 'level') this.track({ type: 'quest' });
     sfx.win();
   }
 
@@ -406,6 +380,7 @@ class SingleStore implements CasinoSession {
     this.summary = this.buildSummary(run);
     this.levelLog = [];
     this.tutorialStep = null;
+    this.track({ type: 'level', mode: 'solo', won, levelIndex: run.levelIndex, red: this.profile.hardcore, minBalance: run.minBalance, timeUsedMs: run.elapsedMs, players: 1 });
     won ? sfx.levelUp() : sfx.lose();
   }
 
@@ -550,7 +525,9 @@ class SingleStore implements CasinoSession {
   }
 
   newGame() {
-    this.profile = freshProfile(this.profile.settings);
+    // Achievements and looks stay, they don't belong to a single run.
+    const { settings, achievements, bought, look, introSeen } = this.profile;
+    this.profile = { ...freshProfile(settings), achievements, bought, look, introSeen };
     this.rt = null;
     this.summary = null;
     this.toasts = [];

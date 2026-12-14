@@ -1,6 +1,8 @@
 import { motion } from 'framer-motion';
 import { ArrowLeft, Play, Sparkles } from 'lucide-react';
+import { useState } from 'react';
 import { Button } from '../components/Button';
+import { CosmeticsPanel } from '../components/CosmeticsPanel';
 import { LevelBadge } from '../components/LevelBadge';
 import { formatClock } from '../components/TimerDisplay';
 import { TokenIcon } from '../components/TokenIcon';
@@ -56,6 +58,7 @@ export function ShopHero({ levelIndex, tokens, effects, players = 1 }: { levelIn
 export function SoloShop({ onStart, onBack }: { onStart: () => void; onBack: () => void }) {
   const solo = useSolo();
   const p = solo.getProfile();
+  const [tab, setTab] = useState<'upgrades' | 'look'>('upgrades');
   const fx = computeEffects(p.upgrades, p.stock);
   return (
     <div className="mx-auto max-w-7xl px-4 pb-20 pt-6 sm:px-6">
@@ -75,13 +78,20 @@ export function SoloShop({ onStart, onBack }: { onStart: () => void; onBack: () 
           </div>
         }
       />
-      <div className="mt-6">
-        <UpgradeShop
+      <div role="tablist" aria-label="Shop" className="mt-5 grid grid-cols-2 gap-1 rounded-2xl border border-line bg-black/30 p-1 sm:inline-grid">
+        {(['upgrades', 'look'] as const).map((t) => (
+          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`h-11 rounded-xl text-sm font-semibold transition sm:px-8 ${tab === t ? 'bg-gold/15 text-gold-bright' : 'text-muted hover:text-text'}`}>
+            {t === 'upgrades' ? 'Upgrades' : 'Aussehen'}
+          </button>
+        ))}
+      </div>
+      <div className="mt-5">
+        {tab === 'look' ? <CosmeticsPanel /> : <UpgradeShop
           owned={p.upgrades}
           stock={p.stock}
           levelIndex={p.levelIndex}
           action={(info) => ({ label: 'Kaufen', onClick: () => solo.buy(info.key), disabled: info.cost > p.tokens })}
-        />
+        />}
       </div>
       <div className="sticky bottom-4 z-30 mt-8 flex justify-center">
         <Button variant="gold" size="lg" onClick={onStart} className="shadow-[0_20px_50px_-10px_rgb(0_0_0/0.9)]">

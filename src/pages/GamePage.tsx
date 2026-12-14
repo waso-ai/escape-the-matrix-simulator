@@ -30,7 +30,7 @@ export function GamePage({ game, onBack }: { game: GameDefinition; onBack: () =>
         <h1 className="truncate font-display text-xl font-bold md:text-3xl tracking-wide text-gold-gradient">{game.name}</h1>
         <div className="ml-auto flex items-center gap-4">
           <TimerDisplay size="sm" />
-          <div className="hidden w-64 sm:block">
+          <div className="hidden w-64 sm:block lg:w-96">
             <LevelProgress balance={run.balance} startCapital={run.startCapital} target={run.target} />
           </div>
         </div>
